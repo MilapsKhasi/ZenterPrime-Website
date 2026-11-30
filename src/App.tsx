@@ -15,7 +15,6 @@ import { EnterpriseFooter } from './components/EnterpriseFooter';
 import { RenewLicense } from './components/RenewLicense';
 import { ReactivateLicense } from './components/ReactivateLicense';
 import { Modals, ModalType } from './components/Modals';
-import { LaunchCountdown } from './components/LaunchCountdown';
 import { SeoHead } from './components/SeoHead';
 import { useReleaseStatus } from './hooks/useReleaseStatus';
 import { isProductReleased, triggerReleaseDownload } from './config/releaseConfig';
@@ -70,19 +69,11 @@ const LandingPage: React.FC<LandingPageProps> = ({
         structuredData={seo.structuredData}
       />
 
-      {/* 1. Hero Section */}
+      {/* 1. Hero Section (includes compact light-theme launch countdown) */}
       <Hero
-        isReleased={release.isReleased}
-        onGetStarted={onGetStarted}
-        onViewCountdown={() => onScrollTo('launch-countdown')}
-      />
-
-      {/* 1b. Cinematic Launch Countdown & Automatic Release Switch */}
-      <LaunchCountdown
         release={release}
-        onExplorePricing={() => onScrollTo('pricing')}
-        onScrollToDownload={() => onScrollTo('download')}
-        onOpenDownloadModal={onGetStarted}
+        onGetStarted={onGetStarted}
+        onPreBookLicense={() => onScrollTo('pricing')}
       />
 
       {/* 2. Trust Section (4 Core Pillars) */}
