@@ -193,7 +193,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               onClick={() => { setMobileMenuOpen(false); onNavigate('reactivate'); }}
               className="w-full text-left text-sm font-medium text-slate-700 py-1.5"
             >
-              Reactivate Existing License
+              Account License Status
             </button>
             <button 
               id="mobile-nav-btn-download" 

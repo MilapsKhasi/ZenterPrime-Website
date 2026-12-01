@@ -288,7 +288,7 @@ export const Hero: React.FC<HeroProps> = ({
                       onClick={onPreBookLicense}
                       className="primary-btn w-full sm:w-auto px-5 py-2.5 rounded-[6px] text-white text-xs sm:text-[13px] font-medium cursor-pointer whitespace-nowrap"
                     >
-                      Pre-book your License
+                      See Pricing Plans
                     </button>
                     <a
                       id="btn-hero-free-trial"

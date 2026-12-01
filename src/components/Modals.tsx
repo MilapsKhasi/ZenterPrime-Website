@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, 
   CheckCircle2, 
@@ -10,18 +10,21 @@ import {
   Laptop, 
   ExternalLink, 
   ShieldCheck,
-  CreditCard,
-  Smartphone,
   Building2,
   Lock,
-  User,
   Mail,
   Eye,
   EyeOff,
-  Clock
+  Clock,
+  AlertCircle
 } from 'lucide-react';
 import { PlanDetails } from './PricingSection';
 import { RELEASE_CONFIG, triggerReleaseDownload } from '../config/releaseConfig';
+import {
+  savePurchaseCustomerDetails,
+  type IssuedLicenseDelivery,
+  type Step1PurchaseRecord,
+} from '../lib/licensingClient';
 import confetti from 'canvas-confetti';
 
 export type ModalType = 
@@ -47,13 +50,7 @@ interface ModalsProps {
   onViewCountdown?: () => void;
   selectedPlan: PlanDetails;
   onPlanChange: (plan: PlanDetails) => void;
-  onPaymentSuccess: (email: string, plan: PlanDetails, licenseKey: string) => void;
-  successData?: {
-    email: string;
-    plan: PlanDetails;
-    licenseKey: string;
-    expiry?: string;
-  } | null;
+  onLicenseIssued?: (license: IssuedLicenseDelivery) => void;
 }
 
 export const Modals: React.FC<ModalsProps> = ({ 
@@ -62,31 +59,40 @@ export const Modals: React.FC<ModalsProps> = ({
   onClose, 
   onViewCountdown,
   selectedPlan,
-  successData 
+  onLicenseIssued,
 }) => {
   const [downloadTriggered, setDownloadTriggered] = useState(false);
 
   // Checkout multi-step states
-  const [checkoutStep, setCheckoutStep] = useState<'account' | 'payment-method' | 'payment-details' | 'processing' | 'success'>('account');
+  const [checkoutStep, setCheckoutStep] = useState<'account' | 'payment' | 'processing' | 'failed' | 'success'>('account');
   const [accountEmail, setAccountEmail] = useState('');
   const [accountBusiness, setAccountBusiness] = useState('');
   const [accountPin, setAccountPin] = useState('');
   const [showPin, setShowPin] = useState(false);
-  
-  const [paymentMethod, setPaymentMethod] = useState<'upi' | 'card' | 'netbanking'>('upi');
-  const [upiId, setUpiId] = useState('');
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvc, setCardCvc] = useState('');
 
-  const [generatedLicenseKey, setGeneratedLicenseKey] = useState('');
+  const [isSavingStep1, setIsSavingStep1] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const [savedPurchase, setSavedPurchase] = useState<Step1PurchaseRecord | null>(null);
+  const [issuedLicense, setIssuedLicense] = useState<IssuedLicenseDelivery | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [reminderRequested, setReminderRequested] = useState(false);
+  const idempotencyKeyRef = useRef<string>('');
 
   // Contact form states
   const [contactName, setContactName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [contactMessage, setContactMessage] = useState('');
   const [contactSubmitted, setContactSubmitted] = useState(false);
+
+  const regenerateIdempotencyKey = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      idempotencyKeyRef.current = crypto.randomUUID();
+    } else {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      idempotencyKeyRef.current = `zpo_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    }
+  };
 
   useEffect(() => {
     if (activeModal === 'checkout') {
@@ -96,12 +102,15 @@ export const Modals: React.FC<ModalsProps> = ({
       setAccountBusiness('');
       setAccountPin('');
       setShowPin(false);
-      setUpiId('');
-      setCardNumber('');
-      setCardExpiry('');
-      setCardCvc('');
+      setIsSavingStep1(false);
+      setCheckoutError('');
+      setSavedPurchase(null);
+      setIssuedLicense(null);
+      setCopiedKey(false);
+      setReminderRequested(false);
+      regenerateIdempotencyKey();
     }
-  }, [activeModal]);
+  }, [activeModal, selectedPlan.id]);
 
   if (!activeModal) return null;
 
@@ -117,41 +126,108 @@ export const Modals: React.FC<ModalsProps> = ({
     triggerReleaseDownload();
   };
 
-  const handleAccountSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!accountEmail || !accountPin) return;
-    setCheckoutStep('payment-method');
+  const formatExpiryDisplay = (license: IssuedLicenseDelivery) => {
+    if (license.billingDuration === 'lifetime' || !license.expiresAt) {
+      return 'Lifetime (No Expiration)';
+    }
+    const parsed = new Date(license.expiresAt);
+    if (Number.isNaN(parsed.getTime())) return license.expiresAt;
+    return parsed.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
   };
 
-  const handlePaymentMethodSelect = (method: 'upi' | 'card' | 'netbanking') => {
-    setPaymentMethod(method);
-    setCheckoutStep('payment-details');
-  };
-
-  const handleProcessPayment = (e: React.FormEvent) => {
+  const handleProceedToPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCheckoutStep('processing');
+    if (isSavingStep1) return;
 
-    const prefix = selectedPlan.id === 'lifetime' ? 'ZP74-LIFETIME' : selectedPlan.id === 'yearly' ? 'ZP74-YEARLY' : 'ZP74-MONTHLY';
-    const suffix = Math.random().toString(36).substring(2, 8).toUpperCase();
-    const planCode = selectedPlan.id === 'lifetime' ? 'LGT' : selectedPlan.id === 'yearly' ? 'YRT' : 'MTH';
-    const lKey = `${prefix}-${suffix}-${planCode}`;
-    setGeneratedLicenseKey(lKey);
+    const cleanEmail = accountEmail.trim().toLowerCase();
+    const cleanBusiness = accountBusiness.trim();
+    const cleanPin = accountPin.trim();
 
-    // Smooth transition from processing loader to green tick with fade messages and confetti celebration
-    setTimeout(() => {
-      setCheckoutStep('success');
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setCheckoutError('Please enter a valid email address.');
+      return;
+    }
+    if (cleanBusiness.length < 2 || cleanBusiness.length > 140) {
+      setCheckoutError('Please enter your business or store name (2–140 characters).');
+      return;
+    }
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      setCheckoutError('Security Z-PIN must be 4 to 6 numeric digits.');
+      return;
+    }
+
+    setCheckoutError('');
+    setIsSavingStep1(true);
+
+    try {
+      const saved = await savePurchaseCustomerDetails({
+        email: cleanEmail,
+        businessName: cleanBusiness,
+        zPin: cleanPin,
+        plan: selectedPlan.id,
+        idempotencyKey: idempotencyKeyRef.current,
+      });
+
+      setAccountEmail(saved.email);
+      setAccountBusiness(saved.businessName);
+      setAccountPin('');
+      setShowPin(false);
+      setSavedPurchase(saved);
       try {
-        confetti({
-          particleCount: 140,
-          spread: 90,
-          origin: { y: 0.6 },
-          colors: ['#4338ca', '#10b981', '#f59e0b', '#6366f1', '#34d399']
-        });
-      } catch (err) {
-        console.log('Confetti error:', err);
+        const stored = window.localStorage.getItem(`zp_payment_reminder:${saved.purchaseId}`);
+        setReminderRequested(Boolean(stored));
+      } catch {
+        setReminderRequested(false);
       }
-    }, 1500);
+      setIsSavingStep1(false);
+      setCheckoutStep('payment');
+    } catch (err: unknown) {
+      setIsSavingStep1(false);
+      setCheckoutError(
+        err instanceof Error ? err.message : 'Unable to save your details. Please try again.'
+      );
+    }
+  };
+
+  const getReminderStorageKey = () => {
+    const id = savedPurchase?.purchaseId || `${accountEmail}:${selectedPlan.id}`;
+    return `zp_payment_reminder:${id}`;
+  };
+
+  const handleRemindWhenReady = () => {
+    const email = savedPurchase?.email || accountEmail;
+    const businessName = savedPurchase?.businessName || accountBusiness;
+    try {
+      window.localStorage.setItem(
+        getReminderStorageKey(),
+        JSON.stringify({
+          purchaseId: savedPurchase?.purchaseId || null,
+          email,
+          businessName,
+          plan: savedPurchase?.plan || selectedPlan.id,
+          requestedAt: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+    setReminderRequested(true);
+  };
+
+  const getReminderMailtoHref = () => {
+    const email = savedPurchase?.email || accountEmail;
+    const businessName = savedPurchase?.businessName || accountBusiness;
+    const subject = encodeURIComponent(
+      `Payment Reminder Request — ZenterPrime ${selectedPlan.name}`
+    );
+    const body = encodeURIComponent(
+      `Hello ZenterPrime Team,\n\nPlease notify me when online payment is ready for my reserved license:\n\nBusiness Name: ${businessName}\nAccount Email: ${email}\nSelected Plan: ${selectedPlan.name} (${selectedPlan.formattedPrice})\n\nThank you.`
+    );
+    return `mailto:zenterprime.solutions@gmail.com?subject=${subject}&body=${body}`;
   };
 
   return (
@@ -311,7 +387,7 @@ export const Modals: React.FC<ModalsProps> = ({
                       ZenterPrime
                     </h4>
                     <p className="text-[11px] text-slate-500">
-                      Complete Business Management
+                      Account-Based Software Licensing
                     </p>
                   </div>
                 </div>
@@ -330,7 +406,11 @@ export const Modals: React.FC<ModalsProps> = ({
                         {selectedPlan.formattedPrice}
                       </span>
                       <span className="text-[11px] text-slate-500 block">
-                        {selectedPlan.isYearly ? '/year' : '/month'}
+                        {selectedPlan.isLifetime
+                          ? 'one-time'
+                          : selectedPlan.isYearly
+                          ? '/year'
+                          : '/month'}
                       </span>
                     </div>
                   </div>
@@ -339,10 +419,10 @@ export const Modals: React.FC<ModalsProps> = ({
                 {/* Features Checklist */}
                 <div className="space-y-3">
                   {[
-                    'Unlimited Invoicing & Reports',
-                    'GST Ready Accounting',
-                    'Secure & Reliable',
-                    '24/7 Support'
+                    'Email & Account Bound License',
+                    'Verified Payment & Key Issuance',
+                    'Hashed Security Z-PIN Protection',
+                    'Automatic Login License Sync'
                   ].map((feat, idx) => (
                     <div key={idx} className="flex items-center gap-2.5">
                       <div className="w-5 h-5 rounded-full bg-indigo-50 text-[#4338ca] flex items-center justify-center shrink-0">
@@ -359,8 +439,9 @@ export const Modals: React.FC<ModalsProps> = ({
               {/* Bottom decorative security note */}
               <div className="mt-8 pt-4 border-t border-slate-200/60 flex items-center justify-center">
                 <div className="w-full bg-indigo-50/50 border border-indigo-100 rounded-[8px] p-3 text-center">
-                  <span className="text-[11px] font-medium text-[#4338ca] block">
-                    🔒 256-Bit Encrypted Offline-First Security
+                  <span className="text-[11px] font-medium text-[#4338ca] inline-flex items-center justify-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>256-Bit Encrypted &amp; Server-Verified</span>
                   </span>
                 </div>
               </div>
@@ -372,17 +453,37 @@ export const Modals: React.FC<ModalsProps> = ({
               <div>
                 {/* Header */}
                 <div className="mb-6">
-                  <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
-                    Activate License
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Complete your purchase and start using ZenterPrime instantly.
-                  </p>
+                  {checkoutStep === 'payment' ? (
+                    <>
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" aria-hidden="true" />
+                        <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
+                          Reservation Saved
+                        </h3>
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                        {savedPurchase?.alreadyExists
+                          ? 'Your existing reservation for this plan is already on file.'
+                          : 'Your reservation and account details have been saved for your selected plan.'}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
+                        {checkoutStep === 'success' ? 'License Issued' : 'Activate License'}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1">
+                        {checkoutStep === 'success'
+                          ? 'Your order is confirmed and your account license activation key is ready.'
+                          : 'Enter your account details and Security Z-PIN to continue.'}
+                      </p>
+                    </>
+                  )}
                 </div>
 
-                {/* Step 1: Account Details */}
+                {/* Step 1: Account Details (Email Address, Business Name, Security Z-PIN) */}
                 {checkoutStep === 'account' && (
-                  <form onSubmit={handleAccountSubmit} className="space-y-4">
+                  <form onSubmit={handleProceedToPayment} className="space-y-4">
                     
                     {/* Email Field */}
                     <div>
@@ -391,10 +492,14 @@ export const Modals: React.FC<ModalsProps> = ({
                         <span>Email Address *</span>
                       </label>
                       <input
+                        id="checkout-email-input"
                         type="email"
                         required
                         value={accountEmail}
-                        onChange={(e) => setAccountEmail(e.target.value)}
+                        onChange={(e) => {
+                          setAccountEmail(e.target.value);
+                          if (checkoutError) setCheckoutError('');
+                        }}
                         placeholder="you@example.com"
                         className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none shadow-2xs"
                       />
@@ -404,31 +509,44 @@ export const Modals: React.FC<ModalsProps> = ({
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1.5 flex items-center gap-1.5">
                         <Building2 className="w-3.5 h-3.5 text-[#4338ca]" />
-                        <span>Business / Store Name</span>
+                        <span>Business Name *</span>
                       </label>
                       <input
+                        id="checkout-business-input"
                         type="text"
                         required
+                        minLength={2}
+                        maxLength={140}
                         value={accountBusiness}
-                        onChange={(e) => setAccountBusiness(e.target.value)}
+                        onChange={(e) => {
+                          setAccountBusiness(e.target.value);
+                          if (checkoutError) setCheckoutError('');
+                        }}
                         placeholder="e.g. Shree Ganesh Retail & General Store"
                         className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none shadow-2xs"
                       />
                     </div>
 
-                    {/* Security PIN Field */}
+                    {/* Security Z-PIN Field */}
                     <div>
                       <label className="block text-xs font-medium text-slate-700 mb-1.5 flex items-center gap-1.5">
                         <Lock className="w-3.5 h-3.5 text-[#4338ca]" />
-                        <span>Account Security PIN (4-6 digits) *</span>
+                        <span>Security Z-PIN (4-6 digits) *</span>
                       </label>
                       <div className="relative">
                         <input
+                          id="checkout-zpin-input"
                           type={showPin ? 'text' : 'password'}
+                          inputMode="numeric"
+                          pattern="\d{4,6}"
                           maxLength={6}
                           required
                           value={accountPin}
-                          onChange={(e) => setAccountPin(e.target.value)}
+                          onChange={(e) => {
+                            const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 6);
+                            setAccountPin(digitsOnly);
+                            if (checkoutError) setCheckoutError('');
+                          }}
                           placeholder="••••"
                           className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 pr-10 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none shadow-2xs tracking-widest font-mono"
                         />
@@ -436,6 +554,7 @@ export const Modals: React.FC<ModalsProps> = ({
                           type="button"
                           onClick={() => setShowPin(!showPin)}
                           className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          aria-label={showPin ? 'Hide Security Z-PIN' : 'Show Security Z-PIN'}
                         >
                           {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
@@ -447,8 +566,15 @@ export const Modals: React.FC<ModalsProps> = ({
                       <div className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
                         <Check className="w-3 h-3 stroke-[3]" />
                       </div>
-                      <span>Your PIN will be used to keep your account secure.</span>
+                      <span>Your Security Z-PIN is cryptographically hashed on the server and never stored in plaintext.</span>
                     </div>
+
+                    {checkoutError && (
+                      <div className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-[8px] text-xs text-red-700">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{checkoutError}</span>
+                      </div>
+                    )}
 
                     {/* Footer Actions */}
                     <div className="pt-4 flex items-center justify-between border-t border-[#E2E8F0]">
@@ -462,234 +588,290 @@ export const Modals: React.FC<ModalsProps> = ({
                       </button>
 
                       <button
+                        id="btn-checkout-continue-payment"
                         type="submit"
-                        className="primary-btn text-white font-semibold py-2.5 px-6 rounded-[8px] text-xs flex items-center gap-2 cursor-pointer shadow-sm"
+                        disabled={isSavingStep1}
+                        className="primary-btn text-white font-semibold py-2.5 px-6 rounded-[8px] text-xs flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-75 disabled:cursor-not-allowed"
                       >
-                        <span>Continue to Payment</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                        {isSavingStep1 ? (
+                          <>
+                            <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            <span>Saving Details...</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>Review &amp; Pay {selectedPlan.formattedPrice}</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </>
+                        )}
                       </button>
                     </div>
                   </form>
                 )}
 
-                {/* Step 2: Payment Option Selection */}
-                {checkoutStep === 'payment-method' && (
-                  <div className="space-y-4">
-                    <p className="text-xs text-slate-500 mb-2">
-                      Select your preferred payment gateway for <b>{selectedPlan.formattedPrice}</b>:
-                    </p>
-
-                    <div className="space-y-3">
-                      <button
-                        onClick={() => handlePaymentMethodSelect('upi')}
-                        className="w-full text-left bg-white hover:bg-slate-50 border border-[#E2E8F0] hover:border-[#4338ca] p-4 rounded-[8px] flex items-center justify-between cursor-pointer transition-colors shadow-2xs"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-[6px] bg-purple-50 text-[#4338ca] flex items-center justify-center">
-                            <Smartphone className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <span className="text-xs font-semibold text-slate-900 block">UPI / QR Code (GPay, PhonePe, Paytm)</span>
-                            <span className="text-[11px] text-slate-500">Instant verification</span>
-                          </div>
-                        </div>
-                        <ArrowRight className="w-4 h-4 text-slate-400" />
-                      </button>
-
-                      <button
-                        onClick={() => handlePaymentMethodSelect('card')}
-                        className="w-full text-left bg-white hover:bg-slate-50 border border-[#E2E8F0] hover:border-[#4338ca] p-4 rounded-[8px] flex items-center justify-between cursor-pointer transition-colors shadow-2xs"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-[6px] bg-blue-50 text-blue-600 flex items-center justify-center">
-                            <CreditCard className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <span className="text-xs font-semibold text-slate-900 block">Credit / Debit Card</span>
-                            <span className="text-[11px] text-slate-500">Visa, MasterCard, RuPay</span>
-                          </div>
-                        </div>
-                        <ArrowRight className="w-4 h-4 text-slate-400" />
-                      </button>
-
-                      <button
-                        onClick={() => handlePaymentMethodSelect('netbanking')}
-                        className="w-full text-left bg-white hover:bg-slate-50 border border-[#E2E8F0] hover:border-[#4338ca] p-4 rounded-[8px] flex items-center justify-between cursor-pointer transition-colors shadow-2xs"
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-[6px] bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                            <ShieldCheck className="w-4 h-4" />
-                          </div>
-                          <div>
-                            <span className="text-xs font-semibold text-slate-900 block">Net Banking</span>
-                            <span className="text-[11px] text-slate-500">SBI, HDFC, ICICI, Axis</span>
-                          </div>
-                        </div>
-                        <ArrowRight className="w-4 h-4 text-slate-400" />
-                      </button>
-                    </div>
-
-                    <div className="pt-4 flex items-center justify-between border-t border-[#E2E8F0] mt-6">
-                      <button
-                        type="button"
-                        onClick={() => setCheckoutStep('account')}
-                        className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>Back</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* Step 3: Payment Details */}
-                {checkoutStep === 'payment-details' && (
-                  <form onSubmit={handleProcessPayment} className="space-y-4">
-                    {paymentMethod === 'upi' && (
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1.5">UPI ID / VPA *</label>
-                        <input
-                          type="text"
-                          required
-                          value={upiId}
-                          onChange={(e) => setUpiId(e.target.value)}
-                          placeholder="username@okhdfcbank"
-                          className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none"
-                        />
-                      </div>
-                    )}
-
-                    {paymentMethod === 'card' && (
-                      <div className="space-y-3">
-                        <div>
-                          <label className="block text-xs font-medium text-slate-700 mb-1.5">Card Number *</label>
-                          <input
-                            type="text"
-                            required
-                            maxLength={19}
-                            value={cardNumber}
-                            onChange={(e) => setCardNumber(e.target.value)}
-                            placeholder="4532 •••• •••• 8912"
-                            className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none font-mono"
-                          />
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-xs font-medium text-slate-700 mb-1.5">Expiry *</label>
-                            <input
-                              type="text"
-                              required
-                              maxLength={5}
-                              value={cardExpiry}
-                              onChange={(e) => setCardExpiry(e.target.value)}
-                              placeholder="12/28"
-                              className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-slate-700 mb-1.5">CVV *</label>
-                            <input
-                              type="password"
-                              required
-                              maxLength={4}
-                              value={cardCvc}
-                              onChange={(e) => setCardCvc(e.target.value)}
-                              placeholder="•••"
-                              className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none font-mono"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    )}
-
-                    {paymentMethod === 'netbanking' && (
-                      <div>
-                        <label className="block text-xs font-medium text-slate-700 mb-1.5">Select Bank *</label>
-                        <select className="w-full bg-white border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs text-slate-900 focus:outline-none">
-                          <option>State Bank of India (SBI)</option>
-                          <option>HDFC Bank</option>
-                          <option>ICICI Bank</option>
-                          <option>Axis Bank</option>
-                        </select>
-                      </div>
-                    )}
-
-                    <div className="pt-4 flex items-center justify-between border-t border-[#E2E8F0]">
-                      <button
-                        type="button"
-                        onClick={() => setCheckoutStep('payment-method')}
-                        className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>Back</span>
-                      </button>
-
-                      <button
-                        type="submit"
-                        className="primary-btn text-white font-semibold py-2.5 px-6 rounded-[8px] text-xs flex items-center gap-2 cursor-pointer shadow-sm"
-                      >
-                        <span>Pay {selectedPlan.formattedPrice}</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {/* Step 4: Processing State (Loader transitioning smoothly to slightly small green tick with fade messages) */}
-                {checkoutStep === 'processing' && (
-                  <div className="py-12 text-center space-y-4 animate-fadeIn">
-                    <div className="w-10 h-10 border-3 border-[#4338ca] border-t-transparent rounded-full animate-spin mx-auto"></div>
-                    <h4 className="text-sm font-semibold text-slate-900 animate-pulse">Processing Secure Payment...</h4>
-                    <p className="text-xs text-slate-500">Verifying transaction securely.</p>
-                  </div>
-                )}
-
-                {/* Step 5: Success State with Smooth Fade Tick & Messages */}
-                {checkoutStep === 'success' && (
-                  <div className="py-4 text-center space-y-4 animate-fadeIn">
-                    {/* Slightly small green tick in smooth fade animation */}
-                    <div className="w-8 h-8 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-sm animate-fadeIn scale-90">
-                      <Check className="w-4 h-4 stroke-[3]" />
-                    </div>
-
-                    {/* Payment Successful & License Activated messages in fade */}
-                    <div className="space-y-1 animate-fadeIn">
-                      <h4 className="text-base font-bold text-slate-900 tracking-tight">
-                        Payment Successful!
-                      </h4>
-                      <p className="text-xs text-emerald-700 font-semibold animate-fadeIn">
-                        License Activated for {selectedPlan.name} ({accountEmail})
-                      </p>
-                    </div>
-
-                    {/* License Key Box */}
-                    <div className="bg-slate-50 border border-[#E2E8F0] rounded-[8px] p-3.5 text-left animate-fadeIn">
-                      <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                        Software Activation Key
-                      </span>
-                      <div className="flex items-center justify-between bg-white border border-[#E2E8F0] rounded-[6px] p-2">
-                        <span className="font-mono text-xs font-bold text-[#4338ca]">
-                          {generatedLicenseKey}
+                {/* Step 2: Reservation Saved & Next Steps */}
+                {checkoutStep === 'payment' && (
+                  <div className="space-y-5">
+                    <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px] px-4 divide-y divide-slate-200/80 text-xs">
+                      <div className="py-3 flex items-center justify-between gap-4">
+                        <span className="text-slate-500 shrink-0">Business Name</span>
+                        <span className="font-medium text-slate-900 text-right break-words">
+                          {savedPurchase?.businessName || accountBusiness}
                         </span>
+                      </div>
+                      <div className="py-3 flex items-center justify-between gap-4">
+                        <span className="text-slate-500 shrink-0">Account Email</span>
+                        <span className="font-medium text-slate-900 text-right break-all">
+                          {savedPurchase?.email || accountEmail}
+                        </span>
+                      </div>
+                      <div className="py-3 flex items-center justify-between gap-4">
+                        <span className="text-slate-500 shrink-0">Selected Plan</span>
+                        <span className="font-medium text-slate-900 text-right tabular-nums">
+                          {selectedPlan.name} &middot; {selectedPlan.formattedPrice}{' '}
+                          <span className="text-slate-500 font-normal">
+                            ({selectedPlan.isLifetime
+                              ? 'One-time'
+                              : selectedPlan.isYearly
+                              ? 'Yearly'
+                              : 'Monthly'})
+                          </span>
+                        </span>
+                      </div>
+                      <div className="py-3 flex items-center justify-between gap-4">
+                        <span className="text-slate-500 shrink-0">Status</span>
+                        <span className="font-medium text-slate-700 text-right">
+                          Reserved &middot; Payment not due yet
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 px-0.5">
+                      <p className="text-xs font-semibold text-slate-900">
+                        What happens next
+                      </p>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Online payment checkout is not available yet, so no payment or action is required from you right now. Your selected plan, account details, and Security Z-PIN remain safely recorded until payment opens.
+                      </p>
+                      {reminderRequested && (
+                        <p className="text-xs text-emerald-800 leading-relaxed pt-1">
+                          Reminder saved on this device for {savedPurchase?.email || accountEmail}. If you would also like direct email follow-up when payment opens,{' '}
+                          <a
+                            href={getReminderMailtoHref()}
+                            className="font-medium underline underline-offset-2 hover:text-emerald-950"
+                          >
+                            email ZenterPrime Support
+                          </a>
+                          .
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="pt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          regenerateIdempotencyKey();
+                          setSavedPurchase(null);
+                          setReminderRequested(false);
+                          setCheckoutError('');
+                          setCheckoutStep('account');
+                        }}
+                        className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Edit Details</span>
+                      </button>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2.5 ml-auto">
                         <button
-                          onClick={() => handleCopyLicense(generatedLicenseKey)}
-                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          id="btn-remind-when-ready"
+                          type="button"
+                          onClick={handleRemindWhenReady}
+                          aria-pressed={reminderRequested}
+                          className={
+                            reminderRequested
+                              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold py-2.5 px-4 rounded-[8px] text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-default'
+                              : 'secondary-btn font-semibold py-2.5 px-4 rounded-[8px] text-xs inline-flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0'
+                          }
                         >
-                          {copiedKey ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                          <span>{copiedKey ? 'Copied' : 'Copy'}</span>
+                          {reminderRequested && <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />}
+                          <span>{reminderRequested ? 'Reminder Requested' : 'Remind me when ready to pay'}</span>
+                        </button>
+
+                        <button
+                          id="btn-reservation-back-to-pricing"
+                          type="button"
+                          onClick={onClose}
+                          className="primary-btn text-white font-semibold py-2.5 px-5 rounded-[8px] text-xs inline-flex items-center justify-center cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                        >
+                          <span>Back to Pricing</span>
                         </button>
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* Processing State */}
+                {checkoutStep === 'processing' && (
+                  <div className="py-14 text-center space-y-4 animate-fadeIn">
+                    <div className="w-10 h-10 border-3 border-[#4338ca] border-t-transparent rounded-full animate-spin mx-auto" />
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      Generating Cryptographic License Key...
+                    </h4>
+                    <p className="text-xs text-slate-500 max-w-xs mx-auto">
+                      Creating your hashed license record in Supabase and binding it to {accountEmail}.
+                    </p>
+                  </div>
+                )}
+
+                {/* Failed State */}
+                {checkoutStep === 'failed' && (
+                  <div className="py-8 text-center space-y-4 animate-fadeIn">
+                    <div className="w-10 h-10 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto">
+                      <AlertCircle className="w-5 h-5" />
+                    </div>
+                    <h4 className="text-base font-semibold text-slate-900">
+                      License Issuance Failed
+                    </h4>
+                    <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-[8px] p-3 max-w-sm mx-auto">
+                      {checkoutError || 'Unable to issue your license key. No license was created.'}
+                    </p>
+                    <div className="flex items-center justify-center gap-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCheckoutError('');
+                          setCheckoutStep('account');
+                        }}
+                        className="primary-btn text-white py-2 px-5 rounded-[8px] text-xs font-semibold cursor-pointer"
+                      >
+                        Try Again
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onClose}
+                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 py-2 px-4 rounded-[8px] text-xs font-semibold cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Dedicated Purchase-Success Screen */}
+                {checkoutStep === 'success' && issuedLicense && (
+                  <div id="purchase-success-screen" className="space-y-4 animate-fadeIn">
+                    <div className="flex items-center gap-3 p-3.5 bg-emerald-50 border border-emerald-200 rounded-[8px]">
+                      <div className="w-8 h-8 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center shrink-0">
+                        <Check className="w-4 h-4 stroke-[3]" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold text-emerald-950">
+                          Purchase Confirmed &amp; License Key Issued
+                        </h4>
+                        <p className="text-[11px] text-emerald-800">
+                          Confirmation reference: {issuedLicense.paymentReference || 'Confirmed'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Purchase & Account Metadata Grid */}
+                    <div className="grid grid-cols-2 gap-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px] p-3.5 text-xs">
+                      <div>
+                        <span className="text-[10px] font-semibold text-slate-500 uppercase block">
+                          Plan Name
+                        </span>
+                        <span className="font-semibold text-slate-900">
+                          {issuedLicense.planName}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-semibold text-slate-500 uppercase block">
+                          Billing Duration
+                        </span>
+                        <span className="font-semibold text-slate-900 capitalize">
+                          {issuedLicense.billingDuration}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-semibold text-slate-500 uppercase block">
+                          Business Name
+                        </span>
+                        <span className="font-semibold text-slate-900 break-words">
+                          {issuedLicense.businessName}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-semibold text-slate-500 uppercase block">
+                          Licensed Email
+                        </span>
+                        <span className="font-semibold text-slate-900 break-all">
+                          {issuedLicense.email}
+                        </span>
+                      </div>
+                      <div className="col-span-2 pt-1 border-t border-slate-200/80 flex items-center justify-between">
+                        <span className="text-[11px] text-slate-500 font-medium">Validity</span>
+                        <span className="text-[11px] font-semibold text-slate-800">
+                          {formatExpiryDisplay(issuedLicense)}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* License Activation Key Box (Disclosed only in this secure delivery flow) */}
+                    {issuedLicense.activationKey ? (
+                      <div className="bg-indigo-50/60 border border-[#C7C5FC] rounded-[8px] p-3.5 text-left">
+                        <span className="text-[10px] font-bold text-[#4338ca] uppercase tracking-wider block mb-1.5">
+                          License Activation Key (Save Securely)
+                        </span>
+                        <div className="flex items-center justify-between gap-2 bg-white border border-[#E2E8F0] rounded-[6px] px-3 py-2.5">
+                          <span
+                            id="issued-license-key"
+                            className="font-mono text-xs sm:text-sm font-bold text-[#4338ca] tracking-wide select-all break-all"
+                          >
+                            {issuedLicense.activationKey}
+                          </span>
+                          <button
+                            id="btn-copy-issued-license-key"
+                            type="button"
+                            onClick={() => handleCopyLicense(issuedLicense.activationKey!)}
+                            className="shrink-0 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedKey ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copiedKey ? 'Copied' : 'Copy'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-amber-50 border border-amber-200 rounded-[8px] p-3 text-xs text-amber-900">
+                        Your license ({issuedLicense.licenseKeyHint || 'Issued'}) has been saved to your account.
+                      </div>
+                    )}
+
+                    {/* Account-Bound Activation Instructions */}
+                    <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-[8px] p-3 leading-relaxed space-y-1">
+                      <p>
+                        Enter this activation key during the first account &amp; license activation flow inside <b>ZenterPrime</b> to link the license to your customer account.
+                      </p>
+                      <p>
+                        This key is bound to your email account (<b>{issuedLicense.email}</b>) and is not a standalone transferable device key. Once claimed, subsequent logins automatically retrieve your license.
+                      </p>
+                    </div>
 
                     {!isReleased && (
-                      <p className="text-[11px] text-slate-600 bg-amber-50 border border-amber-200/70 rounded-[8px] px-3 py-2 text-left animate-fadeIn">
-                        Your license key is active. The desktop installer unlocks automatically on 31 December 2026 at 00:00 IST.
+                      <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200/70 rounded-[8px] px-3 py-2">
+                        Your license key is safely recorded. The ZenterPrime 7.4 installer unlocks automatically on 31 December 2026 at 00:00 IST.
                       </p>
                     )}
 
-                    <div className="flex gap-2 pt-2 animate-fadeIn">
+                    <div className="flex gap-2 pt-1">
                       {isReleased ? (
                         <button
+                          type="button"
                           onClick={handleDownloadExe}
                           className="primary-btn flex-1 text-white py-2.5 px-4 rounded-[8px] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                         >
@@ -710,8 +892,9 @@ export const Modals: React.FC<ModalsProps> = ({
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={onClose}
-                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 py-2 px-4 rounded-[8px] text-xs font-semibold cursor-pointer"
+                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 px-4 rounded-[8px] text-xs font-semibold cursor-pointer"
                       >
                         Close
                       </button>
@@ -722,9 +905,9 @@ export const Modals: React.FC<ModalsProps> = ({
               </div>
 
               {/* Footer Note */}
-              <div className="pt-4 border-t border-slate-100 text-[11px] text-slate-400 flex items-center justify-between">
+              <div className="pt-4 mt-4 border-t border-slate-100 text-[11px] text-slate-400 flex items-center justify-between">
                 <span>ZenterPrime 7.4 Licensing</span>
-                <span>Encrypted 256-bit</span>
+                <span>Supabase Account Sync</span>
               </div>
             </div>
 

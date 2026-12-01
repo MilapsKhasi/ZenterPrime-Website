@@ -19,7 +19,6 @@ import { SeoHead } from './components/SeoHead';
 import { useReleaseStatus } from './hooks/useReleaseStatus';
 import { isProductReleased, triggerReleaseDownload } from './config/releaseConfig';
 import { getPageSeoByPath } from './config/seoConfig';
-import { createSupabaseLicense } from './lib/supabase';
 
 const SECTION_TO_ROUTE: Record<string, string> = {
   features: '/features',
@@ -115,12 +114,6 @@ export function App() {
   const navigate = useNavigate();
   const [activeModal, setActiveModal] = useState<ModalType>(null);
   const [selectedPlan, setSelectedPlan] = useState<PlanDetails>(PLANS['monthly']);
-  const [successData, setSuccessData] = useState<{
-    email: string;
-    plan: PlanDetails;
-    licenseKey: string;
-    expiry?: string;
-  } | null>(null);
 
   const normalizedPath = location.pathname.toLowerCase();
   const currentView: AppView =
@@ -167,31 +160,6 @@ export function App() {
   const handleSelectPlan = (plan: PlanDetails) => {
     setSelectedPlan(plan);
     setActiveModal('checkout');
-  };
-
-  // Payment success handler -> inserts into Supabase 'licenses' table & downloads installer when released
-  const handlePaymentSuccess = async (email: string, plan: PlanDetails) => {
-    const isMonthly = plan.id === 'monthly';
-
-    const result = await createSupabaseLicense(email, plan.name, isMonthly);
-
-    const licenseKey =
-      result.data?.license_id ||
-      `ZP-740-KEY-${Math.random().toString(36).substring(2, 6).toUpperCase()}`;
-    const expiry = result.data?.expiry || (plan.isLifetime ? 'LIFETIME' : plan.period);
-
-    setSuccessData({
-      email,
-      plan,
-      licenseKey,
-      expiry,
-    });
-
-    setActiveModal('license-success');
-
-    if (isProductReleased()) {
-      triggerReleaseDownload();
-    }
   };
 
   const landingElement = (
@@ -260,7 +228,6 @@ export function App() {
         onOpenModal={(modal) => setActiveModal(modal)}
       />
 
-      {/* Modals & Popups */}
       <Modals
         activeModal={activeModal}
         isReleased={release.isReleased}
@@ -268,8 +235,11 @@ export function App() {
         onViewCountdown={() => handleScrollTo('launch-countdown')}
         selectedPlan={selectedPlan}
         onPlanChange={setSelectedPlan}
-        onPaymentSuccess={handlePaymentSuccess}
-        successData={successData}
+        onLicenseIssued={() => {
+          if (isProductReleased()) {
+            triggerReleaseDownload();
+          }
+        }}
       />
       </div>
     </MotionConfig>

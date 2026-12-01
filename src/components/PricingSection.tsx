@@ -304,6 +304,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
 
             <button
               id="btn-pricing-select-standard"
+              type="button"
               onClick={() => onSelectPlan(getActiveStandardPlan())}
               className="secondary-btn w-full text-xs sm:text-sm font-semibold py-3 px-4 rounded-[6px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
@@ -343,6 +344,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
 
             <button
               id="btn-pricing-select-professional"
+              type="button"
               onClick={() => onSelectPlan(getActiveProfessionalPlan())}
               className="primary-btn w-full text-white text-xs sm:text-sm font-semibold py-3 px-4 rounded-[6px] shadow-xs cursor-pointer"
             >
