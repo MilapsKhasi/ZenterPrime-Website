@@ -17,8 +17,14 @@ import { ReactivateLicense } from './components/ReactivateLicense';
 import { Modals, ModalType } from './components/Modals';
 import { SeoHead } from './components/SeoHead';
 import { useReleaseStatus } from './hooks/useReleaseStatus';
-import { isProductReleased, triggerReleaseDownload } from './config/releaseConfig';
+import { useLatestRelease } from './hooks/useLatestRelease';
+import {
+  type AppReleaseInfo,
+  isProductReleased,
+  triggerReleaseDownload,
+} from './config/releaseConfig';
 import { getPageSeoByPath } from './config/seoConfig';
+import type { VerifiedCouponRecord } from './lib/couponClient';
 
 const SECTION_TO_ROUTE: Record<string, string> = {
   features: '/features',
@@ -34,19 +40,21 @@ const SECTION_TO_ROUTE: Record<string, string> = {
 
 interface LandingPageProps {
   release: ReturnType<typeof useReleaseStatus>;
+  latestRelease: AppReleaseInfo;
   onGetStarted: () => void;
   onScrollTo: (sectionId: string) => void;
-  onSelectPlan: (plan: PlanDetails) => void;
+  onSelectPlan: (plan: PlanDetails, coupon?: VerifiedCouponRecord | null) => void;
 }
 
 const LandingPage: React.FC<LandingPageProps> = ({
   release,
+  latestRelease,
   onGetStarted,
   onScrollTo,
   onSelectPlan,
 }) => {
   const location = useLocation();
-  const seo = getPageSeoByPath(location.pathname, release.isReleased);
+  const seo = getPageSeoByPath(location.pathname, release.isReleased, latestRelease);
 
   useEffect(() => {
     if (seo.sectionId) {
@@ -71,6 +79,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
       {/* 1. Hero Section (includes compact light-theme launch countdown) */}
       <Hero
         release={release}
+        latestRelease={latestRelease}
         onGetStarted={onGetStarted}
         onPreBookLicense={() => onScrollTo('pricing')}
       />
@@ -99,21 +108,26 @@ const LandingPage: React.FC<LandingPageProps> = ({
 
       {/* 8. Download Section (Hidden before 31 Dec 2026 00:00 IST; revealed automatically on release) */}
       {release.isReleased && (
-        <DownloadSection animateReveal={release.justReleased} />
+        <DownloadSection
+          animateReveal={release.justReleased}
+          latestRelease={latestRelease}
+        />
       )}
 
       {/* 11. FAQ Section (Bordered Accordions) */}
-      <FAQSection />
+      <FAQSection displayVersion={latestRelease.displayVersion} />
     </>
   );
 };
 
 export function App() {
   const release = useReleaseStatus();
+  const latestRelease = useLatestRelease();
   const location = useLocation();
   const navigate = useNavigate();
   const [activeModal, setActiveModal] = useState<ModalType>(null);
   const [selectedPlan, setSelectedPlan] = useState<PlanDetails>(PLANS['monthly']);
+  const [verifiedCoupon, setVerifiedCoupon] = useState<VerifiedCouponRecord | null>(null);
 
   const normalizedPath = location.pathname.toLowerCase();
   const currentView: AppView =
@@ -157,14 +171,16 @@ export function App() {
   };
 
   // Plan selection from Pricing section -> opens Checkout / Account Creation Flow
-  const handleSelectPlan = (plan: PlanDetails) => {
+  const handleSelectPlan = (plan: PlanDetails, coupon?: VerifiedCouponRecord | null) => {
     setSelectedPlan(plan);
+    setVerifiedCoupon(coupon ?? null);
     setActiveModal('checkout');
   };
 
   const landingElement = (
     <LandingPage
       release={release}
+      latestRelease={latestRelease}
       onGetStarted={() => setActiveModal('get-started')}
       onScrollTo={handleScrollTo}
       onSelectPlan={handleSelectPlan}
@@ -178,6 +194,7 @@ export function App() {
       <Navbar
         currentView={currentView}
         isReleased={release.isReleased}
+        latestRelease={latestRelease}
         onNavigate={navigateTo}
         onScrollTo={handleScrollTo}
         onGetStarted={() => setActiveModal('get-started')}
@@ -201,6 +218,7 @@ export function App() {
             element={
               <RenewLicense
                 isReleased={release.isReleased}
+                latestRelease={latestRelease}
                 onBackToHome={() => navigateTo('landing')}
                 onNavigateToPricing={() => handleScrollTo('pricing')}
               />
@@ -210,6 +228,7 @@ export function App() {
             path="/reactivate"
             element={
               <ReactivateLicense
+                latestRelease={latestRelease}
                 onBackToHome={() => navigateTo('landing')}
                 onNavigateToPricing={() => handleScrollTo('pricing')}
                 onContactSupport={() => setActiveModal('contact')}
@@ -223,6 +242,7 @@ export function App() {
       {/* Enterprise Footer (4 Columns + Legal) */}
       <EnterpriseFooter
         isReleased={release.isReleased}
+        latestRelease={latestRelease}
         onNavigate={navigateTo}
         onScrollTo={handleScrollTo}
         onOpenModal={(modal) => setActiveModal(modal)}
@@ -231,13 +251,18 @@ export function App() {
       <Modals
         activeModal={activeModal}
         isReleased={release.isReleased}
-        onClose={() => setActiveModal(null)}
+        latestRelease={latestRelease}
+        onClose={() => {
+          setActiveModal(null);
+          setVerifiedCoupon(null);
+        }}
         onViewCountdown={() => handleScrollTo('launch-countdown')}
         selectedPlan={selectedPlan}
+        verifiedCoupon={verifiedCoupon}
         onPlanChange={setSelectedPlan}
         onLicenseIssued={() => {
           if (isProductReleased()) {
-            triggerReleaseDownload();
+            triggerReleaseDownload(latestRelease);
           }
         }}
       />

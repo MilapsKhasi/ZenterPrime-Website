@@ -1,3 +1,5 @@
+import { type AppReleaseInfo, DEFAULT_APP_RELEASE } from './releaseConfig';
+
 export interface PageSeoConfig {
   pageName: string;
   description: string;
@@ -20,8 +22,14 @@ const SOFTWARE_OFFERS = {
   ],
 };
 
-export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeoConfig {
+export function getPageSeoByPath(
+  pathname: string,
+  isReleased: boolean,
+  release: AppReleaseInfo = DEFAULT_APP_RELEASE
+): PageSeoConfig {
   const normalized = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  const v = release.displayVersion;
+  const setupFile = release.installerFileName;
 
   switch (normalized) {
     case '/features':
@@ -30,7 +38,7 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         path: '/features',
         sectionId: 'features',
         description:
-          'Explore ZenterPrime 7.4 Desktop features: Sales Invoices, Purchase Bills, Payment Receipts, Party Ledgers, Inventory Stock Tracking, and Cashbook Reports.',
+          `Explore ZenterPrime ${v} Desktop features: Sales Invoices, Purchase Bills, Payment Receipts, Party Ledgers, Inventory Stock Tracking, and Cashbook Reports.`,
       };
 
     case '/gst-billing':
@@ -39,7 +47,7 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         path: '/gst-billing',
         sectionId: 'gst-billing',
         description:
-          'Automate Indian GST compliance in ZenterPrime 7.4 with CGST, SGST, and IGST splits, HSN/SAC masters, ITC reconciliation, and GSTR-1 & GSTR-3B summaries.',
+          `Automate Indian GST compliance in ZenterPrime ${v} with CGST, SGST, and IGST splits, HSN/SAC masters, ITC reconciliation, and GSTR-1 & GSTR-3B summaries.`,
       };
 
     case '/advantages':
@@ -66,11 +74,11 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         path: '/pricing',
         sectionId: 'pricing',
         description:
-          'Transparent ZenterPrime 7.4 pricing for Indian businesses: Monthly at ₹499, Yearly at ₹4,999, Lifetime at ₹24,999, and Educational Free learning edition.',
+          `Transparent ZenterPrime ${v} pricing for Indian businesses: Monthly at ₹499, Yearly at ₹4,999, Lifetime at ₹24,999, and Educational Free learning edition.`,
         structuredData: {
           '@context': 'https://schema.org',
           '@type': 'SoftwareApplication',
-          name: 'ZenterPrime 7.4 Desktop',
+          name: `ZenterPrime ${v} Desktop`,
           applicationCategory: 'BusinessApplication',
           operatingSystem: 'Windows 10, Windows 11',
           description:
@@ -85,8 +93,8 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         path: '/launch-countdown',
         sectionId: 'launch-countdown',
         description: isReleased
-          ? 'ZenterPrime 7.4 Desktop is officially released for Windows. Download the standalone offline installer and activate your business license.'
-          : 'Countdown to the official ZenterPrime 7.4 Desktop release on 31 December 2026 at 00:00 IST. Try the 14-day web preview or reserve a license early.',
+          ? `ZenterPrime ${v} Desktop is officially released for Windows. Download the standalone offline installer and activate your business license.`
+          : `Countdown to the official ZenterPrime ${v} Desktop release on 31 December 2026 at 00:00 IST. Try the 14-day web preview or reserve a license early.`,
       };
 
     case '/download':
@@ -95,8 +103,8 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         path: isReleased ? '/download' : '/launch-countdown',
         sectionId: isReleased ? 'download' : 'launch-countdown',
         description: isReleased
-          ? 'Download ZenterPrime 7.4 Desktop standalone Windows installer (ZenterPrime.Setup.7.4.0.exe) with SHA-256 verification and offline SQLite engine.'
-          : 'ZenterPrime 7.4 Desktop Windows installer unlocks on 31 December 2026 at 00:00 IST. Track the live launch countdown and try the web preview.',
+          ? `Download ZenterPrime ${v} Desktop standalone Windows installer (${setupFile}) with SHA-256 verification and offline SQLite engine.`
+          : `ZenterPrime ${v} Desktop Windows installer unlocks on 31 December 2026 at 00:00 IST. Track the live launch countdown and try the web preview.`,
       };
 
     case '/faq':
@@ -106,7 +114,7 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         path: normalized,
         sectionId: 'faq',
         description:
-          'Find answers on ZenterPrime 7.4 offline desktop billing, GST compliance, 1-click .json backups, Windows compatibility, and license activation.',
+          `Find answers on ZenterPrime ${v} offline desktop billing, GST compliance, 1-click .json backups, Windows compatibility, and license activation.`,
         structuredData: {
           '@context': 'https://schema.org',
           '@type': 'FAQPage',
@@ -116,7 +124,7 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
               name: 'Does ZenterPrime work completely offline?',
               acceptedAnswer: {
                 '@type': 'Answer',
-                text: 'Yes. ZenterPrime 7.4 is a native Windows desktop software where billing, inventory, party ledgers, and cashbook records run 100% offline.',
+                text: `Yes. ZenterPrime ${v} is a native Windows desktop software where billing, inventory, party ledgers, and cashbook records run 100% offline.`,
               },
             },
             {
@@ -144,7 +152,7 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         pageName: 'Renew License',
         path: '/renew',
         description:
-          'Renew your ZenterPrime 7.4 Desktop license and support subscription using your registered email address and Device Machine ID.',
+          `Renew your ZenterPrime ${v} Desktop license and support subscription using your registered email address and Device Machine ID.`,
         structuredData: {
           '@context': 'https://schema.org',
           '@type': 'WebPage',
@@ -159,13 +167,13 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         pageName: 'Reactivate License',
         path: '/reactivate',
         description:
-          'Verify your registered email address to retrieve and reactivate your ZenterPrime 7.4 Desktop product keys on a new or formatted Windows PC.',
+          `Verify your registered email address to retrieve and reactivate your ZenterPrime ${v} Desktop product keys on a new or formatted Windows PC.`,
         structuredData: {
           '@context': 'https://schema.org',
           '@type': 'WebPage',
           name: 'Reactivate License | ZenterPrime',
           description:
-            'Retrieve and reactivate your existing ZenterPrime 7.4 license key for Windows Desktop.',
+            `Retrieve and reactivate your existing ZenterPrime ${v} license key for Windows Desktop.`,
         },
       };
 
@@ -175,12 +183,12 @@ export function getPageSeoByPath(pathname: string, isReleased: boolean): PageSeo
         pageName: 'Home',
         path: '/',
         description: isReleased
-          ? 'ZenterPrime 7.4 Desktop is an offline-first Windows accounting software with GST billing, party ledgers, inventory, backups, and Monthly, Yearly, or Lifetime plans.'
-          : 'ZenterPrime 7.4 Desktop is offline-first Windows accounting software with GST billing, ledgers, and inventory. Launching 31 Dec 2026 IST with Monthly, Yearly & Lifetime plans.',
+          ? `ZenterPrime ${v} Desktop is an offline-first Windows accounting software with GST billing, party ledgers, inventory, backups, and Monthly, Yearly, or Lifetime plans.`
+          : `ZenterPrime ${v} Desktop is offline-first Windows accounting software with GST billing, ledgers, and inventory. Launching 31 Dec 2026 IST with Monthly, Yearly & Lifetime plans.`,
         structuredData: {
           '@context': 'https://schema.org',
           '@type': 'SoftwareApplication',
-          name: 'ZenterPrime 7.4 Desktop',
+          name: `ZenterPrime ${v} Desktop`,
           applicationCategory: 'BusinessApplication',
           operatingSystem: 'Windows 10, Windows 11',
           description:

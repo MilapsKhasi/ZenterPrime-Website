@@ -1,16 +1,24 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Download, Copy, Check } from 'lucide-react';
-import { RELEASE_CONFIG, triggerReleaseDownload } from '../config/releaseConfig';
+import {
+  type AppReleaseInfo,
+  DEFAULT_APP_RELEASE,
+  triggerReleaseDownload,
+} from '../config/releaseConfig';
 
 interface DownloadSectionProps {
   animateReveal?: boolean;
+  latestRelease?: AppReleaseInfo;
 }
 
-export const DownloadSection: React.FC<DownloadSectionProps> = ({ animateReveal = false }) => {
+export const DownloadSection: React.FC<DownloadSectionProps> = ({
+  animateReveal = false,
+  latestRelease = DEFAULT_APP_RELEASE,
+}) => {
   const [copiedChecksum, setCopiedChecksum] = useState(false);
 
-  const checksumValue = RELEASE_CONFIG.sha256;
+  const checksumValue = latestRelease.sha256;
 
   const handleCopyChecksum = () => {
     navigator.clipboard.writeText(checksumValue);
@@ -34,7 +42,7 @@ export const DownloadSection: React.FC<DownloadSectionProps> = ({ animateReveal 
             Released · Now Available
           </p>
           <h2 className="text-2xl sm:text-3xl lg:text-4xl font-normal text-slate-900 tracking-tight">
-            Download <span className="text-[#4338ca]">ZenterPrime 7.4</span> for Windows
+            Download <span className="text-[#4338ca]">ZenterPrime {latestRelease.displayVersion}</span> for Windows
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 mt-3 max-w-[620px] mx-auto leading-relaxed">
             Standard standalone offline installer. No background service daemon, no telemetry bloat, and zero mandatory cloud sync.
@@ -55,14 +63,15 @@ export const DownloadSection: React.FC<DownloadSectionProps> = ({ animateReveal 
                   ZenterPrime Installer
                 </h3>
                 <span className="text-xs text-slate-500">
-                  Version {RELEASE_CONFIG.version} • Standalone Setup (.exe)
+                  Version {latestRelease.version} • Standalone Setup (.exe) • {latestRelease.fileSizeLabel}
+                  {latestRelease.publishedDateLabel ? ` • ${latestRelease.publishedDateLabel}` : ''}
                 </span>
               </div>
             </div>
 
             <button
               id="btn-download-installer-page"
-              onClick={triggerReleaseDownload}
+              onClick={() => triggerReleaseDownload(latestRelease)}
               className="primary-btn text-white px-6 py-2.5 rounded-[6px] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shadow-xs"
             >
               <Download className="w-4 h-4" />

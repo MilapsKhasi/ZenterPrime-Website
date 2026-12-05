@@ -19,12 +19,23 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { PlanDetails } from './PricingSection';
-import { RELEASE_CONFIG, triggerReleaseDownload } from '../config/releaseConfig';
+import {
+  type AppReleaseInfo,
+  DEFAULT_APP_RELEASE,
+  triggerReleaseDownload,
+} from '../config/releaseConfig';
 import {
   savePurchaseCustomerDetails,
   type IssuedLicenseDelivery,
   type Step1PurchaseRecord,
 } from '../lib/licensingClient';
+import {
+  getCouponBenefitForPlan,
+  getCouponThemeByCode,
+  registerCouponInDatabase,
+  resolveVerifiedCoupon,
+  type VerifiedCouponRecord,
+} from '../lib/couponClient';
 import confetti from 'canvas-confetti';
 
 export type ModalType = 
@@ -46,9 +57,11 @@ export const TRIAL_WEB_URL = "https://zenterprime.vercel.app";
 interface ModalsProps {
   activeModal: ModalType;
   isReleased: boolean;
+  latestRelease?: AppReleaseInfo;
   onClose: () => void;
   onViewCountdown?: () => void;
   selectedPlan: PlanDetails;
+  verifiedCoupon?: VerifiedCouponRecord | null;
   onPlanChange: (plan: PlanDetails) => void;
   onLicenseIssued?: (license: IssuedLicenseDelivery) => void;
 }
@@ -56,9 +69,11 @@ interface ModalsProps {
 export const Modals: React.FC<ModalsProps> = ({ 
   activeModal, 
   isReleased,
+  latestRelease = DEFAULT_APP_RELEASE,
   onClose, 
   onViewCountdown,
   selectedPlan,
+  verifiedCoupon = null,
   onLicenseIssued,
 }) => {
   const [downloadTriggered, setDownloadTriggered] = useState(false);
@@ -112,6 +127,12 @@ export const Modals: React.FC<ModalsProps> = ({
     }
   }, [activeModal, selectedPlan.id]);
 
+  const activeCoupon = resolveVerifiedCoupon(verifiedCoupon);
+  const couponTheme = activeCoupon ? getCouponThemeByCode(activeCoupon.code) : null;
+  const couponBenefit = activeCoupon
+    ? getCouponBenefitForPlan(selectedPlan, activeCoupon)
+    : null;
+
   if (!activeModal) return null;
 
   const handleCopyLicense = (key: string) => {
@@ -123,7 +144,7 @@ export const Modals: React.FC<ModalsProps> = ({
   const handleDownloadExe = () => {
     if (!isReleased) return;
     setDownloadTriggered(true);
-    triggerReleaseDownload();
+    triggerReleaseDownload(latestRelease);
   };
 
   const formatExpiryDisplay = (license: IssuedLicenseDelivery) => {
@@ -171,6 +192,15 @@ export const Modals: React.FC<ModalsProps> = ({
         plan: selectedPlan.id,
         idempotencyKey: idempotencyKeyRef.current,
       });
+
+      if (activeCoupon) {
+        await registerCouponInDatabase({
+          couponCode: activeCoupon.code,
+          email: saved.email,
+          businessName: saved.businessName,
+          licensePlan: saved.plan,
+        });
+      }
 
       setAccountEmail(saved.email);
       setAccountBusiness(saved.businessName);
@@ -259,7 +289,7 @@ export const Modals: React.FC<ModalsProps> = ({
                 Evaluation Options
               </span>
               <h3 className="text-xl font-normal text-slate-900 tracking-tight">
-                Get Started with ZenterPrime 7.4
+                Get Started with ZenterPrime {latestRelease.displayVersion}
               </h3>
               <p className="text-xs text-slate-600 mt-1">
                 Choose how you want to evaluate ZenterPrime for your business:
@@ -275,11 +305,13 @@ export const Modals: React.FC<ModalsProps> = ({
                     </div>
                     <div>
                       <h4 className="text-sm font-normal text-slate-900">
-                        {isReleased ? 'Download ZenterPrime 7.4' : 'ZenterPrime 7.4 Desktop'}
+                        {isReleased
+                          ? `Download ZenterPrime ${latestRelease.displayVersion}`
+                          : `ZenterPrime ${latestRelease.displayVersion} Desktop`}
                       </h4>
                       <p className="text-[11px] text-slate-500 font-mono">
                         {isReleased
-                          ? `${RELEASE_CONFIG.installerFileName} (${RELEASE_CONFIG.fileSizeLabel})`
+                          ? `${latestRelease.installerFileName} (${latestRelease.fileSizeLabel})`
                           : 'Releasing 31 December 2026, 00:00 IST'}
                       </p>
                     </div>
@@ -304,7 +336,7 @@ export const Modals: React.FC<ModalsProps> = ({
                     className="primary-btn w-full text-white font-semibold py-2.5 px-4 rounded-[6px] text-xs flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Download ZenterPrime 7.4</span>
+                    <span>Download ZenterPrime {latestRelease.displayVersion}</span>
                   </button>
                 ) : (
                   <button
@@ -363,7 +395,7 @@ export const Modals: React.FC<ModalsProps> = ({
               <div className="mb-4 p-3 bg-emerald-50 border border-emerald-200 rounded-[6px] text-xs text-emerald-900">
                 <div className="flex items-center gap-2 font-semibold">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                  <span>Download started for ZenterPrime.Setup.7.4.0.exe</span>
+                  <span>Download started for {latestRelease.installerFileName}</span>
                 </div>
               </div>
             )}
@@ -397,21 +429,42 @@ export const Modals: React.FC<ModalsProps> = ({
                   <span className="text-[11px] font-semibold text-slate-500 block mb-1">
                     Selected Plan
                   </span>
-                  <div className="flex items-baseline justify-between">
-                    <h5 className="text-sm font-bold text-slate-900">
-                      {selectedPlan.name}
-                    </h5>
-                    <div className="text-right">
-                      <span className="text-base font-bold text-[#4338ca]">
-                        {selectedPlan.formattedPrice}
-                      </span>
-                      <span className="text-[11px] text-slate-500 block">
-                        {selectedPlan.isLifetime
-                          ? 'one-time'
-                          : selectedPlan.isYearly
-                          ? '/year'
-                          : '/month'}
-                      </span>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div>
+                      <h5 className="text-sm font-bold text-slate-900">
+                        {selectedPlan.name}
+                      </h5>
+                      {couponBenefit && couponTheme && (
+                        <p className={`text-[11px] font-medium mt-1 ${couponTheme.accentTextClass}`}>
+                          {couponBenefit.headline}
+                        </p>
+                      )}
+                    </div>
+                    <div className="text-right tabular-nums">
+                      {couponBenefit?.isEligible && couponTheme ? (
+                        <>
+                          <span className={`text-base font-bold ${couponTheme.accentTextClass}`}>
+                            {couponBenefit.dueNowFormatted}
+                          </span>
+                          <span className="text-[11px] text-slate-400 line-through block">
+                            {selectedPlan.formattedPrice}
+                            {selectedPlan.isYearly ? '/year' : '/month'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-base font-bold text-[#4338ca]">
+                            {selectedPlan.formattedPrice}
+                          </span>
+                          <span className="text-[11px] text-slate-500 block">
+                            {selectedPlan.isLifetime
+                              ? 'one-time'
+                              : selectedPlan.isYearly
+                              ? '/year'
+                              : '/month'}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -451,6 +504,38 @@ export const Modals: React.FC<ModalsProps> = ({
             <div className="md:col-span-7 p-6 sm:p-8 flex flex-col justify-between bg-white">
               
               <div>
+                {/* Personalized Founding 5 Customer Banner (rendered from verified coupon record) */}
+                {activeCoupon && couponTheme && (
+                  <div
+                    id="coupon-customer-banner"
+                    data-coupon-position={activeCoupon.position}
+                    className={`mb-5 rounded-[8px] border p-4 ${couponTheme.surfaceClass} ${couponTheme.borderClass}`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <p
+                          id="coupon-customer-banner-title"
+                          className={`text-sm sm:text-base font-semibold tracking-tight ${couponTheme.headingClass}`}
+                        >
+                          {activeCoupon.bannerTitle}
+                        </p>
+                        {couponBenefit && (
+                          <p className={`text-xs leading-relaxed ${couponTheme.bodyClass}`}>
+                            {couponBenefit.isEligible
+                              ? `${couponBenefit.headline} · ${couponBenefit.detail}`
+                              : couponBenefit.detail}
+                          </p>
+                        )}
+                      </div>
+                      <span
+                        className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded shrink-0 ${couponTheme.accentBadgeClass}`}
+                      >
+                        {activeCoupon.code}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Header */}
                 <div className="mb-6">
                   {checkoutStep === 'payment' ? (
@@ -600,7 +685,11 @@ export const Modals: React.FC<ModalsProps> = ({
                           </>
                         ) : (
                           <>
-                            <span>Review &amp; Pay {selectedPlan.formattedPrice}</span>
+                            <span>
+                              {couponBenefit?.isEligible
+                                ? `Continue · ${couponBenefit.headline} (${couponBenefit.dueNowFormatted})`
+                                : `Review & Pay ${selectedPlan.formattedPrice}`}
+                            </span>
                             <ArrowRight className="w-3.5 h-3.5" />
                           </>
                         )}
@@ -628,14 +717,29 @@ export const Modals: React.FC<ModalsProps> = ({
                       <div className="py-3 flex items-center justify-between gap-4">
                         <span className="text-slate-500 shrink-0">Selected Plan</span>
                         <span className="font-medium text-slate-900 text-right tabular-nums">
-                          {selectedPlan.name} &middot; {selectedPlan.formattedPrice}{' '}
-                          <span className="text-slate-500 font-normal">
-                            ({selectedPlan.isLifetime
-                              ? 'One-time'
-                              : selectedPlan.isYearly
-                              ? 'Yearly'
-                              : 'Monthly'})
-                          </span>
+                          {selectedPlan.name} &middot;{' '}
+                          {couponBenefit?.isEligible && couponTheme ? (
+                            <>
+                              <span className={`font-semibold ${couponTheme.accentTextClass}`}>
+                                {couponBenefit.dueNowFormatted} now
+                              </span>{' '}
+                              <span className="text-slate-500 font-normal">
+                                ({couponBenefit.headline}; then {selectedPlan.formattedPrice}
+                                {selectedPlan.isYearly ? '/year' : '/month'})
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              {selectedPlan.formattedPrice}{' '}
+                              <span className="text-slate-500 font-normal">
+                                ({selectedPlan.isLifetime
+                                  ? 'One-time'
+                                  : selectedPlan.isYearly
+                                  ? 'Yearly'
+                                  : 'Monthly'})
+                              </span>
+                            </>
+                          )}
                         </span>
                       </div>
                       <div className="py-3 flex items-center justify-between gap-4">
@@ -864,7 +968,7 @@ export const Modals: React.FC<ModalsProps> = ({
 
                     {!isReleased && (
                       <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200/70 rounded-[8px] px-3 py-2">
-                        Your license key is safely recorded. The ZenterPrime 7.4 installer unlocks automatically on 31 December 2026 at 00:00 IST.
+                        Your license key is safely recorded. The ZenterPrime {latestRelease.displayVersion} installer unlocks automatically on 31 December 2026 at 00:00 IST.
                       </p>
                     )}
 
@@ -906,7 +1010,7 @@ export const Modals: React.FC<ModalsProps> = ({
 
               {/* Footer Note */}
               <div className="pt-4 mt-4 border-t border-slate-100 text-[11px] text-slate-400 flex items-center justify-between">
-                <span>ZenterPrime 7.4 Licensing</span>
+                <span>ZenterPrime {latestRelease.displayVersion} Licensing</span>
                 <span>Supabase Account Sync</span>
               </div>
             </div>

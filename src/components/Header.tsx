@@ -1,13 +1,19 @@
 import { useState, useEffect } from 'react';
 import { Menu, X, ArrowRight, Download, Laptop, FileSpreadsheet } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 
 interface HeaderProps {
+  displayVersion?: string;
   onDownloadClick: () => void;
   onFeedbackClick: () => void;
 }
 
-export default function Header({ onDownloadClick, onFeedbackClick }: HeaderProps) {
+export default function Header({
+  displayVersion = DEFAULT_APP_RELEASE.displayVersion,
+  onDownloadClick,
+  onFeedbackClick,
+}: HeaderProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
 
@@ -52,7 +58,7 @@ export default function Header({ onDownloadClick, onFeedbackClick }: HeaderProps
                 Zenter<span className="text-violet-400">Prime</span>
               </span>
               <span className="block text-[9px] tracking-widest font-bold text-violet-300 uppercase font-mono leading-none">
-                7.4 Cinematic Edition
+                {displayVersion} Cinematic Edition
               </span>
             </div>
           </a>
@@ -83,7 +89,7 @@ export default function Header({ onDownloadClick, onFeedbackClick }: HeaderProps
               className="bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-bold px-5 py-2.5 rounded-lg shadow-lg shadow-violet-900/50 border border-violet-400/30 transition-all duration-150 flex items-center gap-1.5 cursor-pointer transform hover:-translate-y-0.5"
             >
               <Download className="w-4 h-4" />
-              Download 7.4
+              Download {displayVersion}
             </button>
           </div>
 

@@ -3,11 +3,13 @@ import { motion, useScroll, useTransform } from 'motion/react';
 import { Download, ExternalLink } from 'lucide-react';
 import { useMotionProfile } from '../hooks/useMotionProfile';
 import { ReleaseStatusState } from '../hooks/useReleaseStatus';
+import { type AppReleaseInfo, DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 import { TRIAL_WEB_URL } from './Modals';
 import { LaunchCelebrationOverlay } from './LaunchCelebrationOverlay';
 
 interface HeroProps {
   release: ReleaseStatusState;
+  latestRelease?: AppReleaseInfo;
   onGetStarted?: () => void;
   onPreBookLicense?: () => void;
 }
@@ -42,6 +44,7 @@ HeroCountdownUnit.displayName = 'HeroCountdownUnit';
 
 export const Hero: React.FC<HeroProps> = ({
   release,
+  latestRelease = DEFAULT_APP_RELEASE,
   onGetStarted,
   onPreBookLicense,
 }) => {
@@ -142,7 +145,7 @@ export const Hero: React.FC<HeroProps> = ({
                 WE&apos;RE LIVE
               </h1>
               <p className="text-lg sm:text-2xl font-medium text-slate-900 mb-3">
-                Meet ZenterPrime 7.4
+                Meet ZenterPrime {latestRelease.displayVersion}
               </p>
               <p className="text-sm sm:text-base text-slate-600 max-w-xl mx-auto leading-relaxed mb-9">
                 Accounting, inventory and business management — built to make everyday business operations simpler.
@@ -286,7 +289,7 @@ export const Hero: React.FC<HeroProps> = ({
                       id="btn-hero-prebook"
                       type="button"
                       onClick={onPreBookLicense}
-                      className="primary-btn w-full sm:w-auto px-5 py-2.5 rounded-[6px] text-white text-xs sm:text-[13px] font-medium cursor-pointer whitespace-nowrap"
+                      className="primary-btn w-full sm:w-auto h-[39px] px-5 rounded-[6px] text-white text-xs sm:text-[13px] font-medium inline-flex items-center justify-center cursor-pointer whitespace-nowrap"
                     >
                       See Pricing Plans
                     </button>
@@ -295,7 +298,7 @@ export const Hero: React.FC<HeroProps> = ({
                       href={TRIAL_WEB_URL}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="secondary-btn w-full sm:w-auto px-5 py-2.5 rounded-[6px] text-xs sm:text-[13px] font-medium cursor-pointer whitespace-nowrap text-center"
+                      className="secondary-btn w-full sm:w-auto h-[39px] px-5 rounded-[6px] text-xs sm:text-[13px] font-medium inline-flex items-center justify-center cursor-pointer whitespace-nowrap text-center"
                     >
                       Start 14 days free trial
                     </a>
@@ -347,6 +350,7 @@ export const Hero: React.FC<HeroProps> = ({
       <LaunchCelebrationOverlay
         isActive={celebrationActive}
         prefersReducedMotion={prefersReducedMotion}
+        displayVersion={latestRelease.displayVersion}
         onDarkCurtainOpaque={handleDarkCurtainOpaque}
         onCelebrationComplete={handleCelebrationComplete}
         onGetStarted={onGetStarted}

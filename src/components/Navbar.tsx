@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Menu, X, Download, Clock } from 'lucide-react';
+import { type AppReleaseInfo, DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 
 export type AppView = 'landing' | 'renew' | 'reactivate';
 
 interface NavbarProps {
   currentView: AppView;
   isReleased: boolean;
+  latestRelease?: AppReleaseInfo;
   onNavigate: (view: AppView) => void;
   onScrollTo: (sectionId: string) => void;
   onGetStarted: () => void;
@@ -14,6 +16,7 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({ 
   currentView, 
   isReleased,
+  latestRelease = DEFAULT_APP_RELEASE,
   onNavigate, 
   onScrollTo, 
   onGetStarted 
@@ -51,7 +54,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-[72px]">
           
-          {/* Left: Logo + ZenterPrime + v7.4 Desktop badge */}
+          {/* Left: Logo + ZenterPrime + dynamic version Desktop badge */}
           <div className="flex items-center gap-3 shrink-0">
             <a 
               id="brand-logo-link" 
@@ -74,7 +77,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   ZenterPrime
                 </span>
                 <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-[4px] text-[11px] font-medium bg-[#F3F4F6] text-slate-700 border border-[#E5E7EB]">
-                  v7.4 Desktop
+                  v{latestRelease.displayVersion} Desktop
                 </span>
               </div>
             </a>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import { Download, ExternalLink } from 'lucide-react';
+import { DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 import { TRIAL_WEB_URL } from './Modals';
 
 export type CelebrationPhase =
@@ -14,6 +15,7 @@ export type CelebrationPhase =
 interface LaunchCelebrationOverlayProps {
   isActive: boolean;
   prefersReducedMotion: boolean;
+  displayVersion?: string;
   onDarkCurtainOpaque: () => void;
   onCelebrationComplete: () => void;
   onGetStarted?: () => void;
@@ -25,6 +27,7 @@ const EASE_ACCEL_DECEL: [number, number, number, number] = [0.65, 0, 0.25, 1];
 export const LaunchCelebrationOverlay: React.FC<LaunchCelebrationOverlayProps> = ({
   isActive,
   prefersReducedMotion,
+  displayVersion = DEFAULT_APP_RELEASE.displayVersion,
   onDarkCurtainOpaque,
   onCelebrationComplete,
   onGetStarted,
@@ -262,7 +265,7 @@ export const LaunchCelebrationOverlay: React.FC<LaunchCelebrationOverlayProps> =
               transition={{ duration: 0.5, delay: 0.28, ease: EASE_CINEMATIC }}
               className="text-lg sm:text-2xl font-medium text-slate-900 mb-3"
             >
-              Meet ZenterPrime 7.4
+              Meet ZenterPrime {displayVersion}
             </motion.p>
 
             <motion.p

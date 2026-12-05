@@ -2,16 +2,20 @@ import React, { useState } from 'react';
 import { Check, Eye, EyeOff, Lock } from 'lucide-react';
 import { type AccountLicenseSummary } from '../lib/supabase';
 import { fetchAccountLicenseSummaries } from '../lib/licensingClient';
+import { type AppReleaseInfo, DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 import { SeoHead } from './SeoHead';
 import { getPageSeoByPath } from '../config/seoConfig';
 
 interface ReactivateLicenseProps {
+  latestRelease?: AppReleaseInfo;
   onBackToHome?: () => void;
   onNavigateToPricing?: () => void;
   onContactSupport?: () => void;
 }
 
-export const ReactivateLicense: React.FC<ReactivateLicenseProps> = () => {
+export const ReactivateLicense: React.FC<ReactivateLicenseProps> = ({
+  latestRelease = DEFAULT_APP_RELEASE,
+}) => {
   const [email, setEmail] = useState('');
   const [zPin, setZPin] = useState('');
   const [showPin, setShowPin] = useState(false);
@@ -76,7 +80,7 @@ export const ReactivateLicense: React.FC<ReactivateLicenseProps> = () => {
     })}`;
   };
 
-  const reactivateSeo = getPageSeoByPath('/reactivate', false);
+  const reactivateSeo = getPageSeoByPath('/reactivate', false, latestRelease);
 
   return (
     <div className="flex-1 bg-white min-h-[calc(100vh-70px)] flex flex-col items-center pt-16 sm:pt-24 pb-28 px-4">

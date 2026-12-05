@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, HelpCircle, Search } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 
 interface FAQItem {
   id: string;
@@ -9,7 +10,13 @@ interface FAQItem {
   answer: string;
 }
 
-export const FAQSection: React.FC = () => {
+interface FAQSectionProps {
+  displayVersion?: string;
+}
+
+export const FAQSection: React.FC<FAQSectionProps> = ({
+  displayVersion = DEFAULT_APP_RELEASE.displayVersion,
+}) => {
   const [openIndex, setOpenIndex] = useState<number | null>(0);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -19,7 +26,7 @@ export const FAQSection: React.FC = () => {
       id: 'offline',
       category: 'offline',
       question: 'Does ZenterPrime work completely offline?',
-      answer: 'Yes. ZenterPrime 7.4 is a native Windows desktop software. All daily billing counters, sales vouchers, inventory tracking, party ledgers, and cashbook records run 100% offline without requiring any active internet connection. Your store billing never halts during broadband outages.'
+      answer: `Yes. ZenterPrime ${displayVersion} is a native Windows desktop software. All daily billing counters, sales vouchers, inventory tracking, party ledgers, and cashbook records run 100% offline without requiring any active internet connection. Your store billing never halts during broadband outages.`
     },
     {
       id: 'gst',
@@ -49,7 +56,7 @@ export const FAQSection: React.FC = () => {
       id: 'windows-versions',
       category: 'offline',
       question: 'Which versions of Microsoft Windows are supported?',
-      answer: 'ZenterPrime 7.4 supports Windows 11, Windows 10, Windows 8.1, and Windows 7 (SP1) in both 64-bit and 32-bit architectures. It requires a minimum of 2 GB RAM and 200 MB disk storage, making it exceptionally lightweight and fast even on older billing counter PCs.'
+      answer: `ZenterPrime ${displayVersion} supports Windows 11, Windows 10, Windows 8.1, and Windows 7 (SP1) in both 64-bit and 32-bit architectures. It requires a minimum of 2 GB RAM and 200 MB disk storage, making it exceptionally lightweight and fast even on older billing counter PCs.`
     }
   ];
 

@@ -1,8 +1,10 @@
 import React from 'react';
 import { AppView } from './Navbar';
+import { type AppReleaseInfo, DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 
 interface EnterpriseFooterProps {
   isReleased: boolean;
+  latestRelease?: AppReleaseInfo;
   onNavigate: (view: AppView) => void;
   onScrollTo: (sectionId: string) => void;
   onOpenModal: (modalName: 'about' | 'privacy' | 'terms' | 'contact') => void;
@@ -10,6 +12,7 @@ interface EnterpriseFooterProps {
 
 export const EnterpriseFooter: React.FC<EnterpriseFooterProps> = ({
   isReleased,
+  latestRelease = DEFAULT_APP_RELEASE,
   onNavigate,
   onScrollTo,
   onOpenModal
@@ -55,12 +58,12 @@ export const EnterpriseFooter: React.FC<EnterpriseFooterProps> = ({
                   onClick={() => onScrollTo(isReleased ? 'download' : 'launch-countdown')}
                   className="hover:text-[#4338ca] transition-colors cursor-pointer text-left"
                 >
-                  {isReleased ? 'Download Setup 7.4' : 'Launch Countdown (31 Dec)'}
+                  {isReleased ? `Download Setup ${latestRelease.displayVersion}` : 'Launch Countdown (31 Dec)'}
                 </button>
               </li>
               <li>
                 <a 
-                  href="https://github.com/MilapsKhasi/ZenterPrime-7.4/releases/tag/release-7.4"
+                  href={latestRelease.releasePageUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="hover:text-[#4338ca] transition-colors inline-block"
@@ -197,7 +200,9 @@ export const EnterpriseFooter: React.FC<EnterpriseFooterProps> = ({
             <div className="w-5 h-5 rounded-[4px] bg-[#4338ca] text-white flex items-center justify-center font-bold font-fredoka text-xs">
               Z
             </div>
-            <span className="font-semibold text-slate-800">ZenterPrime 7.4 Desktop</span>
+            <span className="font-semibold text-slate-800">
+              ZenterPrime {latestRelease.displayVersion} Desktop
+            </span>
           </div>
 
           <p className="text-center sm:text-right text-slate-500 text-xs">

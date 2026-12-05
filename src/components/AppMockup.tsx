@@ -21,7 +21,15 @@ import {
   X
 } from 'lucide-react';
 
-export const AppMockup: React.FC = () => {
+import { DEFAULT_APP_RELEASE } from '../config/releaseConfig';
+
+interface AppMockupProps {
+  displayVersion?: string;
+}
+
+export const AppMockup: React.FC<AppMockupProps> = ({
+  displayVersion = DEFAULT_APP_RELEASE.displayVersion,
+}) => {
   const [activeMenu, setActiveMenu] = useState('Dashboard');
 
   return (
@@ -41,7 +49,7 @@ export const AppMockup: React.FC = () => {
             </div>
             <div className="flex items-center gap-2">
               <span className="font-semibold text-xs text-slate-800">
-                ZenterPrime 7.4 Desktop
+                ZenterPrime {displayVersion} Desktop
               </span>
               <span className="text-slate-400">|</span>
               <span className="text-xs text-slate-600 font-medium">

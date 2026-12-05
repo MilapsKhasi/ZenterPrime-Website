@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
-import { Check, ExternalLink, ShieldCheck, Zap } from 'lucide-react';
+import { AlertCircle, Check, ExternalLink, X } from 'lucide-react';
 import { motion } from 'motion/react';
+import {
+  COUPON_ALREADY_USED_MESSAGE,
+  verifyCouponAgainstDatabase,
+  type VerifiedCouponRecord,
+} from '../lib/couponClient';
 
 export type PlanType = 
   | 'educational' 
@@ -149,11 +154,17 @@ const PROFESSIONAL_FEATURES = [
 ];
 
 interface PricingSectionProps {
-  onSelectPlan: (plan: PlanDetails) => void;
+  onSelectPlan: (plan: PlanDetails, coupon?: VerifiedCouponRecord | null) => void;
 }
 
 export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) => {
   const [activeTab, setActiveTab] = useState<'monthly' | 'yearly' | 'lifetime'>('yearly');
+  const [byCouponEnabled, setByCouponEnabled] = useState(false);
+  const [couponTargetTier, setCouponTargetTier] = useState<'standard' | 'professional'>('professional');
+  const [couponCodeInput, setCouponCodeInput] = useState('');
+  const [couponError, setCouponError] = useState('');
+  const [isVerifyingCoupon, setIsVerifyingCoupon] = useState(false);
+  const [usedCouponPopupMessage, setUsedCouponPopupMessage] = useState<string | null>(null);
 
   const getActiveStandardPlan = (): PlanDetails => {
     if (activeTab === 'monthly') return PLANS['standard-monthly'];
@@ -165,6 +176,48 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
     if (activeTab === 'monthly') return PLANS['professional-monthly'];
     if (activeTab === 'yearly') return PLANS['professional-yearly'];
     return PLANS['professional-lifetime'];
+  };
+
+  const handleToggleByCoupon = (checked: boolean) => {
+    setByCouponEnabled(checked);
+    setCouponError('');
+    setUsedCouponPopupMessage(null);
+    if (!checked) {
+      setCouponCodeInput('');
+    }
+  };
+
+  const handleVerifyCouponSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isVerifyingCoupon) return;
+
+    setCouponError('');
+    setUsedCouponPopupMessage(null);
+    setIsVerifyingCoupon(true);
+
+    try {
+      const verification = await verifyCouponAgainstDatabase(couponCodeInput);
+      setIsVerifyingCoupon(false);
+
+      if ('error' in verification) {
+        setCouponError(verification.error);
+        if (verification.alreadyUsed) {
+          setUsedCouponPopupMessage(
+            verification.error || COUPON_ALREADY_USED_MESSAGE
+          );
+        }
+        return;
+      }
+
+      const chosenPlan =
+        couponTargetTier === 'standard'
+          ? getActiveStandardPlan()
+          : getActiveProfessionalPlan();
+      onSelectPlan(chosenPlan, verification.coupon);
+    } catch {
+      setIsVerifyingCoupon(false);
+      setCouponError('Unable to verify coupon right now. Please try again.');
+    }
   };
 
   return (
@@ -187,39 +240,155 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
             Protect your shop records with instant local compression, USB drive export, and one-click data recovery.
           </p>
 
-          {/* Pricing Tabs: Monthly / Yearly (Recommended) / Lifetime */}
-          <div className="inline-flex items-center bg-[#F3F4F6] p-1 rounded-[8px] mt-8 border border-[#E5E7EB]">
-            <button
-              onClick={() => setActiveTab('monthly')}
-              className={`px-4 sm:px-5 py-2 rounded-[6px] text-xs font-semibold transition-all cursor-pointer ${
-                activeTab === 'monthly'
-                  ? 'bg-white text-[#4338ca] shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+          {/* Pricing Tabs: Monthly / Yearly (Recommended) / Lifetime + By Coupon option */}
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <div className="inline-flex items-center bg-[#F3F4F6] p-1 rounded-[8px] border border-[#E5E7EB]">
+              <button
+                type="button"
+                onClick={() => setActiveTab('monthly')}
+                className={`px-4 sm:px-5 py-2 rounded-[6px] text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'monthly'
+                    ? 'bg-white text-[#4338ca] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('yearly')}
+                className={`px-4 sm:px-5 py-2 rounded-[6px] text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'yearly'
+                    ? 'bg-white text-[#4338ca] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Yearly <span className="text-[10px] bg-indigo-100 text-[#4338ca] px-1.5 py-0.5 rounded ml-1 font-bold">Recommended</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('lifetime')}
+                className={`px-4 sm:px-5 py-2 rounded-[6px] text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'lifetime'
+                    ? 'bg-white text-[#4338ca] shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Lifetime
+              </button>
+            </div>
+
+            <label
+              htmlFor="toggle-by-coupon"
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-[8px] border text-xs font-semibold cursor-pointer transition-colors select-none whitespace-nowrap shrink-0 ${
+                byCouponEnabled
+                  ? 'bg-indigo-50/70 border-[#4338ca] text-[#4338ca]'
+                  : 'bg-white border-[#E5E7EB] text-slate-700 hover:border-slate-300 hover:text-slate-900'
               }`}
             >
-              Monthly
-            </button>
-            <button
-              onClick={() => setActiveTab('yearly')}
-              className={`px-4 sm:px-5 py-2 rounded-[6px] text-xs font-semibold transition-all cursor-pointer ${
-                activeTab === 'yearly'
-                  ? 'bg-white text-[#4338ca] shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Yearly <span className="text-[10px] bg-indigo-100 text-[#4338ca] px-1.5 py-0.5 rounded ml-1 font-bold">Recommended</span>
-            </button>
-            <button
-              onClick={() => setActiveTab('lifetime')}
-              className={`px-4 sm:px-5 py-2 rounded-[6px] text-xs font-semibold transition-all cursor-pointer ${
-                activeTab === 'lifetime'
-                  ? 'bg-white text-[#4338ca] shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Lifetime
-            </button>
+              <input
+                id="toggle-by-coupon"
+                type="checkbox"
+                checked={byCouponEnabled}
+                onChange={(e) => handleToggleByCoupon(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#4338ca] cursor-pointer"
+              />
+              <span>By Coupon</span>
+            </label>
           </div>
+
+          {byCouponEnabled && (
+            <form
+              id="coupon-verification-panel"
+              onSubmit={handleVerifyCouponSubmit}
+              className="max-w-xl mx-auto mt-5 bg-white border border-[#E5E7EB] rounded-[10px] p-4 sm:p-5 text-left shadow-2xs space-y-3.5"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Redeem by Coupon
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {activeTab === 'lifetime'
+                      ? 'First-period free offer applies to Monthly and Yearly plans only (not Lifetime).'
+                      : activeTab === 'yearly'
+                      ? 'Eligible Founding 5 coupons unlock your first year FREE.'
+                      : 'Eligible Founding 5 coupons unlock your first month FREE.'}
+                  </p>
+                </div>
+
+                <div
+                  className="inline-flex items-center bg-[#F3F4F6] p-0.5 rounded-[6px] border border-[#E5E7EB] self-start sm:self-auto"
+                  role="group"
+                  aria-label="Select plan for coupon redemption"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setCouponTargetTier('standard')}
+                    className={`px-3 py-1.5 rounded-[5px] text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      couponTargetTier === 'standard'
+                        ? 'bg-white text-[#4338ca] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Standard ({getActiveStandardPlan().formattedPrice})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCouponTargetTier('professional')}
+                    className={`px-3 py-1.5 rounded-[5px] text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      couponTargetTier === 'professional'
+                        ? 'bg-white text-[#4338ca] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Professional ({getActiveProfessionalPlan().formattedPrice})
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <input
+                  id="coupon-code-input"
+                  type="text"
+                  value={couponCodeInput}
+                  onChange={(e) => {
+                    setCouponCodeInput(e.target.value.toUpperCase());
+                    if (couponError) setCouponError('');
+                  }}
+                  placeholder="Enter coupon code (e.g. AAAA-0000)"
+                  aria-label="Coupon code"
+                  className="flex-1 bg-[#FCFCFD] border border-[#E2E8F0] focus:border-[#4338ca] rounded-[8px] px-3.5 py-2.5 text-xs font-mono tracking-wider text-slate-900 placeholder:text-slate-400 placeholder:font-sans placeholder:tracking-normal focus:outline-none"
+                />
+                <button
+                  id="btn-verify-coupon"
+                  type="submit"
+                  disabled={isVerifyingCoupon}
+                  className="primary-btn text-white font-semibold py-2.5 px-5 rounded-[8px] text-xs cursor-pointer shadow-xs whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-2 disabled:opacity-75 disabled:cursor-not-allowed"
+                >
+                  {isVerifyingCoupon ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Verifying...</span>
+                    </>
+                  ) : (
+                    <span>Verify Coupon</span>
+                  )}
+                </button>
+              </div>
+
+              {couponError && (
+                <div
+                  id="coupon-verification-error"
+                  role="alert"
+                  className="flex items-start gap-2 p-2.5 bg-red-50 border border-red-200 rounded-[8px] text-xs text-red-700"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{couponError}</span>
+                </div>
+              )}
+            </form>
+          )}
         </div>
 
         {/* Pricing Cards Grid (Educational Free + Standard + Professional) */}
@@ -305,7 +474,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
             <button
               id="btn-pricing-select-standard"
               type="button"
-              onClick={() => onSelectPlan(getActiveStandardPlan())}
+              onClick={() => onSelectPlan(getActiveStandardPlan(), null)}
               className="secondary-btn w-full text-xs sm:text-sm font-semibold py-3 px-4 rounded-[6px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               Get Standard Plan
@@ -345,7 +514,7 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
             <button
               id="btn-pricing-select-professional"
               type="button"
-              onClick={() => onSelectPlan(getActiveProfessionalPlan())}
+              onClick={() => onSelectPlan(getActiveProfessionalPlan(), null)}
               className="primary-btn w-full text-white text-xs sm:text-sm font-semibold py-3 px-4 rounded-[6px] shadow-xs cursor-pointer"
             >
               Get Professional Plan
@@ -355,6 +524,60 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
         </div>
 
       </div>
+
+      {/* Already-Used Coupon Error Popup */}
+      {usedCouponPopupMessage && (
+        <div
+          id="coupon-already-used-popup"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="coupon-already-used-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/55 backdrop-blur-xs"
+            onClick={() => setUsedCouponPopupMessage(null)}
+          />
+          <div className="relative z-10 w-full max-w-md bg-white border border-[#E2E8F0] rounded-[12px] p-6 shadow-2xl text-left">
+            <button
+              type="button"
+              onClick={() => setUsedCouponPopupMessage(null)}
+              className="absolute top-3.5 right-3.5 text-slate-400 hover:text-slate-700 p-1.5 rounded-[6px] hover:bg-slate-100 transition-colors cursor-pointer"
+              aria-label="Close popup"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="flex items-start gap-3 pr-6">
+              <div className="w-9 h-9 rounded-[8px] bg-red-50 border border-red-200 text-red-600 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-4 h-4" aria-hidden="true" />
+              </div>
+              <div className="space-y-1.5">
+                <h4
+                  id="coupon-already-used-title"
+                  className="text-sm font-semibold text-slate-900"
+                >
+                  Coupon Unavailable
+                </h4>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {usedCouponPopupMessage}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-[#E2E8F0] flex justify-end">
+              <button
+                id="btn-close-used-coupon-popup"
+                type="button"
+                onClick={() => setUsedCouponPopupMessage(null)}
+                className="primary-btn text-white font-semibold py-2 px-5 rounded-[8px] text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </motion.section>
   );
 };

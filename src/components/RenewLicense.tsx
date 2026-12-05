@@ -20,12 +20,13 @@ import {
   renewAccountLicenseDirectly,
   type IssuedLicenseDelivery,
 } from '../lib/licensingClient';
-import { RELEASE_CONFIG } from '../config/releaseConfig';
+import { type AppReleaseInfo, DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 import { SeoHead } from './SeoHead';
 import { getPageSeoByPath } from '../config/seoConfig';
 
 interface RenewLicenseProps {
   isReleased: boolean;
+  latestRelease?: AppReleaseInfo;
   onBackToHome: () => void;
   onNavigateToPricing: () => void;
 }
@@ -55,6 +56,7 @@ function formatDateDisplay(iso: string | null, billingDuration: string | null): 
 
 export const RenewLicense: React.FC<RenewLicenseProps> = ({
   isReleased,
+  latestRelease = DEFAULT_APP_RELEASE,
   onBackToHome,
   onNavigateToPricing,
 }) => {
@@ -137,7 +139,7 @@ export const RenewLicense: React.FC<RenewLicenseProps> = ({
     }
   };
 
-  const renewSeo = getPageSeoByPath('/renew', isReleased);
+  const renewSeo = getPageSeoByPath('/renew', isReleased, latestRelease);
 
   return (
     <div className="py-12 sm:py-20 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto">
@@ -416,12 +418,12 @@ export const RenewLicense: React.FC<RenewLicenseProps> = ({
           </div>
           {isReleased ? (
             <a
-              href={RELEASE_CONFIG.downloadUrl}
+              href={latestRelease.downloadUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="text-[#3b28cc] hover:underline font-medium cursor-pointer"
             >
-              Download {RELEASE_CONFIG.installerFileName}
+              Download {latestRelease.installerFileName}
             </a>
           ) : (
             <span className="text-slate-500 font-medium">
