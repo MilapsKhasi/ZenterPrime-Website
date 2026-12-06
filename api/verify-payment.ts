@@ -1,4 +1,4 @@
-import { processVerifyRazorpayPayment } from '../server/razorpayHandler.ts';
+import { processVerifyRazorpayPayment } from '../server/razorpayHandler.js';
 
 interface ServerlessReq {
   method?: string;
