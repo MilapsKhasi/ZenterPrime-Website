@@ -1,6 +1,7 @@
 import { supabase, type AccountLicenseSummary } from './supabase';
 
 export type Step1PurchasePlan =
+  | 'EDUCATIONAL'
   | 'STANDARD_MONTHLY'
   | 'STANDARD_YEARLY'
   | 'STANDARD_LIFETIME'
@@ -9,6 +10,9 @@ export type Step1PurchasePlan =
   | 'PROFESSIONAL_LIFETIME';
 
 const STEP1_PLAN_BY_SELECTION_ID: Record<string, Step1PurchasePlan> = {
+  educational: 'EDUCATIONAL',
+  'educational-free': 'EDUCATIONAL',
+  EDUCATIONAL: 'EDUCATIONAL',
   'standard-monthly': 'STANDARD_MONTHLY',
   standard_monthly: 'STANDARD_MONTHLY',
   STANDARD_MONTHLY: 'STANDARD_MONTHLY',
@@ -138,6 +142,8 @@ interface PlanSpec {
 }
 
 const PLAN_SPECS: Record<string, PlanSpec> = {
+  educational: { tier: 'standard', duration: 'monthly', name: 'Educational (Test)', amountInr: 1 },
+  EDUCATIONAL: { tier: 'standard', duration: 'monthly', name: 'Educational (Test)', amountInr: 1 },
   'standard-monthly': { tier: 'standard', duration: 'monthly', name: 'Standard Monthly', amountInr: 499 },
   'standard-yearly': { tier: 'standard', duration: 'yearly', name: 'Standard Yearly', amountInr: 4999 },
   'standard-lifetime': { tier: 'standard', duration: 'lifetime', name: 'Standard Lifetime', amountInr: 24999 },

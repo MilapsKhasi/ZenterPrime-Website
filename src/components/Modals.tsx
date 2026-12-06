@@ -16,7 +16,8 @@ import {
   Eye,
   EyeOff,
   Clock,
-  AlertCircle
+  AlertCircle,
+  CreditCard
 } from 'lucide-react';
 import { PlanDetails } from './PricingSection';
 import {
@@ -25,6 +26,7 @@ import {
   triggerReleaseDownload,
 } from '../config/releaseConfig';
 import {
+  resolveStep1PurchasePlan,
   savePurchaseCustomerDetails,
   type IssuedLicenseDelivery,
   type Step1PurchaseRecord,
@@ -36,6 +38,11 @@ import {
   resolveVerifiedCoupon,
   type VerifiedCouponRecord,
 } from '../lib/couponClient';
+import {
+  createRazorpayOrder,
+  loadRazorpayCheckoutScript,
+  verifyRazorpayPayment,
+} from '../lib/razorpayClient';
 import confetti from 'canvas-confetti';
 
 export type ModalType = 
@@ -86,12 +93,14 @@ export const Modals: React.FC<ModalsProps> = ({
   const [showPin, setShowPin] = useState(false);
 
   const [isSavingStep1, setIsSavingStep1] = useState(false);
+  const [isInitiatingPayment, setIsInitiatingPayment] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
+  const [paymentError, setPaymentError] = useState('');
   const [savedPurchase, setSavedPurchase] = useState<Step1PurchaseRecord | null>(null);
   const [issuedLicense, setIssuedLicense] = useState<IssuedLicenseDelivery | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
-  const [reminderRequested, setReminderRequested] = useState(false);
   const idempotencyKeyRef = useRef<string>('');
+  const zPinRef = useRef<string>('');
 
   // Contact form states
   const [contactName, setContactName] = useState('');
@@ -116,14 +125,19 @@ export const Modals: React.FC<ModalsProps> = ({
       setAccountEmail('');
       setAccountBusiness('');
       setAccountPin('');
+      zPinRef.current = '';
       setShowPin(false);
       setIsSavingStep1(false);
+      setIsInitiatingPayment(false);
       setCheckoutError('');
+      setPaymentError('');
       setSavedPurchase(null);
       setIssuedLicense(null);
       setCopiedKey(false);
-      setReminderRequested(false);
       regenerateIdempotencyKey();
+      void loadRazorpayCheckoutScript();
+    } else {
+      zPinRef.current = '';
     }
   }, [activeModal, selectedPlan.id]);
 
@@ -204,15 +218,11 @@ export const Modals: React.FC<ModalsProps> = ({
 
       setAccountEmail(saved.email);
       setAccountBusiness(saved.businessName);
+      zPinRef.current = cleanPin;
       setAccountPin('');
       setShowPin(false);
       setSavedPurchase(saved);
-      try {
-        const stored = window.localStorage.getItem(`zp_payment_reminder:${saved.purchaseId}`);
-        setReminderRequested(Boolean(stored));
-      } catch {
-        setReminderRequested(false);
-      }
+      setPaymentError('');
       setIsSavingStep1(false);
       setCheckoutStep('payment');
     } catch (err: unknown) {
@@ -223,41 +233,147 @@ export const Modals: React.FC<ModalsProps> = ({
     }
   };
 
-  const getReminderStorageKey = () => {
-    const id = savedPurchase?.purchaseId || `${accountEmail}:${selectedPlan.id}`;
-    return `zp_payment_reminder:${id}`;
-  };
+  const handleLaunchRazorpayCheckout = async () => {
+    if (isInitiatingPayment) return;
 
-  const handleRemindWhenReady = () => {
-    const email = savedPurchase?.email || accountEmail;
-    const businessName = savedPurchase?.businessName || accountBusiness;
-    try {
-      window.localStorage.setItem(
-        getReminderStorageKey(),
-        JSON.stringify({
-          purchaseId: savedPurchase?.purchaseId || null,
-          email,
-          businessName,
-          plan: savedPurchase?.plan || selectedPlan.id,
-          requestedAt: new Date().toISOString(),
-        })
-      );
-    } catch {
-      // Ignore storage quota / privacy mode errors
+    const targetEmail = (savedPurchase?.email || accountEmail).trim().toLowerCase();
+    const targetBusiness = (savedPurchase?.businessName || accountBusiness).trim();
+    const targetPurchaseId = savedPurchase?.purchaseId || '';
+    const resolvedPlan = savedPurchase?.plan || resolveStep1PurchasePlan(selectedPlan.id);
+
+    if (!targetPurchaseId) {
+      setPaymentError('Reservation reference is missing. Please go back and save your details first.');
+      return;
     }
-    setReminderRequested(true);
-  };
 
-  const getReminderMailtoHref = () => {
-    const email = savedPurchase?.email || accountEmail;
-    const businessName = savedPurchase?.businessName || accountBusiness;
-    const subject = encodeURIComponent(
-      `Payment Reminder Request — ZenterPrime ${selectedPlan.name}`
-    );
-    const body = encodeURIComponent(
-      `Hello ZenterPrime Team,\n\nPlease notify me when online payment is ready for my reserved license:\n\nBusiness Name: ${businessName}\nAccount Email: ${email}\nSelected Plan: ${selectedPlan.name} (${selectedPlan.formattedPrice})\n\nThank you.`
-    );
-    return `mailto:zenterprime.solutions@gmail.com?subject=${subject}&body=${body}`;
+    setPaymentError('');
+    setIsInitiatingPayment(true);
+
+    try {
+      const [scriptLoaded, order] = await Promise.all([
+        loadRazorpayCheckoutScript(),
+        createRazorpayOrder({
+          purchaseId: targetPurchaseId,
+          plan: resolvedPlan,
+          email: targetEmail,
+          businessName: targetBusiness,
+          couponCode: activeCoupon?.code || null,
+          zPin: zPinRef.current || undefined,
+          idempotencyKey: idempotencyKeyRef.current,
+        }),
+      ]);
+
+      if (order.zeroAmountActivated && order.license) {
+        zPinRef.current = '';
+        setIsInitiatingPayment(false);
+        setIssuedLicense(order.license);
+        setCheckoutStep('success');
+        onLicenseIssued?.(order.license);
+        try {
+          void confetti({ particleCount: 70, spread: 60, origin: { y: 0.65 } });
+        } catch {
+          // Ignore confetti errors in reduced-motion or headless browsers
+        }
+        return;
+      }
+
+      if (!scriptLoaded || typeof window.Razorpay !== 'function') {
+        throw new Error(
+          'Unable to load Razorpay Checkout gateway. Please check your connection and try again.'
+        );
+      }
+
+      let paymentHandledOrFailed = false;
+
+      const rzp = new window.Razorpay({
+        key: order.keyId,
+        amount: order.amountPaise,
+        currency: order.currency || 'INR',
+        name: 'ZenterPrime',
+        description: `${order.planName || selectedPlan.name} License`,
+        order_id: order.orderId,
+        prefill: {
+          name: targetBusiness,
+          email: targetEmail,
+        },
+        notes: {
+          purchase_id: targetPurchaseId,
+          plan: resolvedPlan,
+          ...(activeCoupon ? { coupon_code: activeCoupon.code } : {}),
+        },
+        theme: {
+          color: '#4338ca',
+        },
+        modal: {
+          escape: true,
+          confirm_close: true,
+          ondismiss: () => {
+            setIsInitiatingPayment(false);
+            if (!paymentHandledOrFailed) {
+              setPaymentError(
+                'Payment window was closed before completing payment. Click Pay below when you are ready to retry.'
+              );
+            }
+          },
+        },
+        handler: async (razorpayResponse) => {
+          paymentHandledOrFailed = true;
+          setCheckoutStep('processing');
+          try {
+            const license = await verifyRazorpayPayment({
+              purchaseId: targetPurchaseId,
+              plan: resolvedPlan,
+              email: targetEmail,
+              businessName: targetBusiness,
+              couponCode: activeCoupon?.code || null,
+              zPin: zPinRef.current || undefined,
+              idempotencyKey: idempotencyKeyRef.current,
+              razorpay_order_id: razorpayResponse.razorpay_order_id,
+              razorpay_payment_id: razorpayResponse.razorpay_payment_id,
+              razorpay_signature: razorpayResponse.razorpay_signature,
+            });
+            zPinRef.current = '';
+            setIsInitiatingPayment(false);
+            setIssuedLicense(license);
+            setCheckoutStep('success');
+            onLicenseIssued?.(license);
+            try {
+              void confetti({ particleCount: 70, spread: 60, origin: { y: 0.65 } });
+            } catch {
+              // Ignore confetti errors
+            }
+          } catch (verifyErr: unknown) {
+            setIsInitiatingPayment(false);
+            setCheckoutError(
+              verifyErr instanceof Error
+                ? verifyErr.message
+                : 'Unable to verify payment signature.'
+            );
+            setCheckoutStep('failed');
+          }
+        },
+      });
+
+      rzp.on('payment.failed', (failureResp) => {
+        paymentHandledOrFailed = true;
+        setIsInitiatingPayment(false);
+        const failureReason =
+          failureResp.error?.description ||
+          failureResp.error?.reason ||
+          'Payment was not completed. You can retry safely below.';
+        setPaymentError(failureReason);
+        setCheckoutStep('payment');
+      });
+
+      rzp.open();
+    } catch (err: unknown) {
+      setIsInitiatingPayment(false);
+      setPaymentError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to connect to Razorpay payment gateway. Please try again.'
+      );
+    }
   };
 
   return (
@@ -457,7 +573,9 @@ export const Modals: React.FC<ModalsProps> = ({
                             {selectedPlan.formattedPrice}
                           </span>
                           <span className="text-[11px] text-slate-500 block">
-                            {selectedPlan.isLifetime
+                            {selectedPlan.id === 'educational'
+                              ? 'temporary test'
+                              : selectedPlan.isLifetime
                               ? 'one-time'
                               : selectedPlan.isYearly
                               ? '/year'
@@ -536,20 +654,43 @@ export const Modals: React.FC<ModalsProps> = ({
                   </div>
                 )}
 
+                {/* Subtle 2-step indicator for checkout flow */}
+                {(checkoutStep === 'account' || checkoutStep === 'payment') && (
+                  <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500 mb-3">
+                    <span
+                      className={
+                        checkoutStep === 'account'
+                          ? 'text-[#4338ca] font-semibold'
+                          : 'text-emerald-700 inline-flex items-center gap-1'
+                      }
+                    >
+                      {checkoutStep === 'payment' && <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />}
+                      <span>1. Account Details</span>
+                    </span>
+                    <span className="text-slate-300">/</span>
+                    <span
+                      className={
+                        checkoutStep === 'payment' ? 'text-[#4338ca] font-semibold' : 'text-slate-400'
+                      }
+                    >
+                      2. Razorpay Payment
+                    </span>
+                  </div>
+                )}
+
                 {/* Header */}
                 <div className="mb-6">
                   {checkoutStep === 'payment' ? (
                     <>
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" aria-hidden="true" />
-                        <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
-                          Reservation Saved
-                        </h3>
-                      </div>
+                      <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
+                        {couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
+                          ? 'Confirm Coupon Activation'
+                          : 'Complete Payment'}
+                      </h3>
                       <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                        {savedPurchase?.alreadyExists
-                          ? 'Your existing reservation for this plan is already on file.'
-                          : 'Your reservation and account details have been saved for your selected plan.'}
+                        {couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
+                          ? 'Your reservation is saved. Confirm below to activate your eligible first period.'
+                          : `Your reservation is saved. Click Pay below to open the Razorpay gateway for ${selectedPlan.name}.`}
                       </p>
                     </>
                   ) : (
@@ -560,7 +701,7 @@ export const Modals: React.FC<ModalsProps> = ({
                       <p className="text-xs text-slate-500 mt-1">
                         {checkoutStep === 'success'
                           ? 'Your order is confirmed and your account license activation key is ready.'
-                          : 'Enter your account details and Security Z-PIN to continue.'}
+                          : 'Enter your account details and Security Z-PIN to continue to payment.'}
                       </p>
                     </>
                   )}
@@ -698,9 +839,9 @@ export const Modals: React.FC<ModalsProps> = ({
                   </form>
                 )}
 
-                {/* Step 2: Reservation Saved & Next Steps */}
+                {/* Step 2: Razorpay Payment Gateway */}
                 {checkoutStep === 'payment' && (
-                  <div className="space-y-5">
+                  <div id="razorpay-payment-step" className="space-y-5">
                     <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px] px-4 divide-y divide-slate-200/80 text-xs">
                       <div className="py-3 flex items-center justify-between gap-4">
                         <span className="text-slate-500 shrink-0">Business Name</span>
@@ -732,7 +873,9 @@ export const Modals: React.FC<ModalsProps> = ({
                             <>
                               {selectedPlan.formattedPrice}{' '}
                               <span className="text-slate-500 font-normal">
-                                ({selectedPlan.isLifetime
+                                ({selectedPlan.id === 'educational'
+                                  ? 'Temporary Test'
+                                  : selectedPlan.isLifetime
                                   ? 'One-time'
                                   : selectedPlan.isYearly
                                   ? 'Yearly'
@@ -743,45 +886,58 @@ export const Modals: React.FC<ModalsProps> = ({
                         </span>
                       </div>
                       <div className="py-3 flex items-center justify-between gap-4">
-                        <span className="text-slate-500 shrink-0">Status</span>
-                        <span className="font-medium text-slate-700 text-right">
-                          Reserved &middot; Payment not due yet
+                        <span className="text-slate-500 shrink-0">Payment Gateway</span>
+                        <span className="font-medium text-slate-800 text-right inline-flex items-center gap-1.5">
+                          <CreditCard className="w-3.5 h-3.5 text-[#4338ca] shrink-0" aria-hidden="true" />
+                          <span>Razorpay (UPI, Cards, NetBanking)</span>
                         </span>
                       </div>
-                    </div>
-
-                    <div className="space-y-1.5 px-0.5">
-                      <p className="text-xs font-semibold text-slate-900">
-                        What happens next
-                      </p>
-                      <p className="text-xs text-slate-600 leading-relaxed">
-                        Online payment checkout is not available yet, so no payment or action is required from you right now. Your selected plan, account details, and Security Z-PIN remain safely recorded until payment opens.
-                      </p>
-                      {reminderRequested && (
-                        <p className="text-xs text-emerald-800 leading-relaxed pt-1">
-                          Reminder saved on this device for {savedPurchase?.email || accountEmail}. If you would also like direct email follow-up when payment opens,{' '}
-                          <a
-                            href={getReminderMailtoHref()}
-                            className="font-medium underline underline-offset-2 hover:text-emerald-950"
-                          >
-                            email ZenterPrime Support
-                          </a>
-                          .
-                        </p>
+                      {savedPurchase?.purchaseId && (
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <span className="text-slate-500 shrink-0">Reservation ID</span>
+                          <span className="font-mono text-[11px] text-slate-600 text-right truncate max-w-[220px]">
+                            {savedPurchase.purchaseId}
+                          </span>
+                        </div>
                       )}
                     </div>
+
+                    <div className="flex items-center justify-between gap-3 px-0.5 text-[11px] text-slate-500">
+                      <span>Instant license key issuance after payment confirmation.</span>
+                      <a
+                        href="https://razorpay.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-slate-600 hover:text-[#4338ca] underline underline-offset-2 shrink-0"
+                      >
+                        Secured by Razorpay
+                      </a>
+                    </div>
+
+                    {paymentError && (
+                      <div
+                        id="razorpay-payment-error"
+                        role="alert"
+                        className="flex items-start gap-2 p-3 bg-red-50 border border-red-200 rounded-[8px] text-xs text-red-700"
+                      >
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <span>{paymentError}</span>
+                      </div>
+                    )}
 
                     <div className="pt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#E2E8F0]">
                       <button
                         type="button"
+                        disabled={isInitiatingPayment}
                         onClick={() => {
                           regenerateIdempotencyKey();
+                          zPinRef.current = '';
                           setSavedPurchase(null);
-                          setReminderRequested(false);
+                          setPaymentError('');
                           setCheckoutError('');
                           setCheckoutStep('account');
                         }}
-                        className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                        className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
                         <span>Edit Details</span>
@@ -789,27 +945,37 @@ export const Modals: React.FC<ModalsProps> = ({
 
                       <div className="flex flex-wrap items-center justify-end gap-2.5 ml-auto">
                         <button
-                          id="btn-remind-when-ready"
+                          id="btn-reservation-back-to-pricing"
                           type="button"
-                          onClick={handleRemindWhenReady}
-                          aria-pressed={reminderRequested}
-                          className={
-                            reminderRequested
-                              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold py-2.5 px-4 rounded-[8px] text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-default'
-                              : 'secondary-btn font-semibold py-2.5 px-4 rounded-[8px] text-xs inline-flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0'
-                          }
+                          disabled={isInitiatingPayment}
+                          onClick={onClose}
+                          className="secondary-btn font-semibold py-2.5 px-4 rounded-[8px] text-xs inline-flex items-center justify-center cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
                         >
-                          {reminderRequested && <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />}
-                          <span>{reminderRequested ? 'Reminder Requested' : 'Remind me when ready to pay'}</span>
+                          <span>Back to Pricing</span>
                         </button>
 
                         <button
-                          id="btn-reservation-back-to-pricing"
+                          id="btn-pay-with-razorpay"
                           type="button"
-                          onClick={onClose}
-                          className="primary-btn text-white font-semibold py-2.5 px-5 rounded-[8px] text-xs inline-flex items-center justify-center cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                          disabled={isInitiatingPayment}
+                          onClick={handleLaunchRazorpayCheckout}
+                          className="primary-btn text-white font-semibold py-2.5 px-5 rounded-[8px] text-xs inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm whitespace-nowrap shrink-0 disabled:opacity-75 disabled:cursor-not-allowed"
                         >
-                          <span>Back to Pricing</span>
+                          {isInitiatingPayment ? (
+                            <>
+                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                              <span>Opening Razorpay...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                {couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
+                                  ? 'Activate Free First Period'
+                                  : `Pay ${selectedPlan.formattedPrice} with Razorpay`}
+                              </span>
+                            </>
+                          )}
                         </button>
                       </div>
                     </div>
@@ -821,10 +987,10 @@ export const Modals: React.FC<ModalsProps> = ({
                   <div className="py-14 text-center space-y-4 animate-fadeIn">
                     <div className="w-10 h-10 border-3 border-[#4338ca] border-t-transparent rounded-full animate-spin mx-auto" />
                     <h4 className="text-sm font-semibold text-slate-900">
-                      Generating Cryptographic License Key...
+                      Verifying Payment &amp; Issuing License Key...
                     </h4>
                     <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                      Creating your hashed license record in Supabase and binding it to {accountEmail}.
+                      Confirming your Razorpay transaction and binding your license key to {accountEmail}.
                     </p>
                   </div>
                 )}
@@ -836,17 +1002,18 @@ export const Modals: React.FC<ModalsProps> = ({
                       <AlertCircle className="w-5 h-5" />
                     </div>
                     <h4 className="text-base font-semibold text-slate-900">
-                      License Issuance Failed
+                      Payment Verification Failed
                     </h4>
                     <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-[8px] p-3 max-w-sm mx-auto">
-                      {checkoutError || 'Unable to issue your license key. No license was created.'}
+                      {checkoutError || 'Unable to verify payment and issue your license key.'}
                     </p>
                     <div className="flex items-center justify-center gap-3 pt-2">
                       <button
                         type="button"
                         onClick={() => {
                           setCheckoutError('');
-                          setCheckoutStep('account');
+                          setPaymentError('');
+                          setCheckoutStep(savedPurchase ? 'payment' : 'account');
                         }}
                         className="primary-btn text-white py-2 px-5 rounded-[8px] text-xs font-semibold cursor-pointer"
                       >

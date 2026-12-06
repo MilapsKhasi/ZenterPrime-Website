@@ -6,6 +6,11 @@ import {
   isStep1StorageConfigured,
   processStep1CustomerDetails,
 } from './server/step1PurchaseHandler.ts';
+import {
+  isRazorpayConfigured,
+  processCreateRazorpayOrder,
+  processVerifyRazorpayPayment,
+} from './server/razorpayHandler.ts';
 
 async function startServer() {
   const app = express();
@@ -16,6 +21,7 @@ async function startServer() {
     return res.json({
       ok: true,
       step1StorageConfigured: isStep1StorageConfigured(),
+      razorpayConfigured: isRazorpayConfigured(),
     });
   });
 
@@ -24,6 +30,31 @@ async function startServer() {
     const result = await processStep1CustomerDetails(req.body, req.ip || 'unknown');
     return res.status(result.statusCode).json(result.body);
   });
+
+  // Razorpay Order Creation (STEP 1)
+  const handleCreateOrder = async (req: Request, res: Response) => {
+    const result = await processCreateRazorpayOrder(req.body, req.ip || 'unknown');
+    return res.status(result.statusCode).json(result.body);
+  };
+  app.post('/api/create-order', handleCreateOrder);
+  app.post('/api/razorpay/create-order', handleCreateOrder);
+
+  // Razorpay Signature Verification & License Issuance (STEP 3)
+  const handleVerifyPayment = async (req: Request, res: Response) => {
+    const result = await processVerifyRazorpayPayment(req.body, req.ip || 'unknown');
+    return res.status(result.statusCode).json(result.body);
+  };
+  app.post('/api/verify-payment', handleVerifyPayment);
+  app.post('/api/razorpay/verify', handleVerifyPayment);
+
+  const methodNotAllowed = (_req: Request, res: Response) => {
+    return res.status(405).json({ error: 'Method not allowed. Use POST.' });
+  };
+  app.all('/api/license-purchases/step1', methodNotAllowed);
+  app.all('/api/create-order', methodNotAllowed);
+  app.all('/api/razorpay/create-order', methodNotAllowed);
+  app.all('/api/verify-payment', methodNotAllowed);
+  app.all('/api/razorpay/verify', methodNotAllowed);
 
   app.use('/api', (_req: Request, res: Response) => {
     return res.status(404).json({ error: 'API endpoint not found.' });

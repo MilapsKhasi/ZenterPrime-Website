@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertCircle, Check, ExternalLink, X } from 'lucide-react';
+import { AlertCircle, Check, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
   COUPON_ALREADY_USED_MESSAGE,
@@ -33,10 +33,10 @@ export interface PlanDetails {
 export const PLANS: Record<PlanType, PlanDetails> = {
   educational: {
     id: 'educational',
-    name: 'Educational Free',
-    price: 0,
-    period: 'Practice & Learn',
-    formattedPrice: '₹0',
+    name: 'Educational (Test)',
+    price: 1,
+    period: 'temporary test',
+    formattedPrice: '₹1',
     isYearly: false,
     isLifetime: false,
   },
@@ -394,27 +394,27 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
         {/* Pricing Cards Grid (Educational Free + Standard + Professional) */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8 items-stretch max-w-6xl mx-auto pt-2">
           
-          {/* 1. Educational - Free */}
+          {/* 1. Educational - Temporary ₹1 Test Plan */}
           <div 
             id="card-pricing-educational"
             className="bg-white border border-[#E5E7EB] rounded-[10px] p-6 sm:p-7 flex flex-col justify-between shadow-2xs text-center"
           >
             <div>
               <h3 className="text-lg font-semibold text-slate-900 mt-2 mb-1">
-                Educational Free
+                Educational (Test)
               </h3>
-              <div className="text-4xl font-extrabold text-slate-900 my-2">
-                ₹0
+              <div className="text-4xl font-extrabold text-slate-900 my-2 tabular-nums">
+                ₹1
               </div>
               <p className="text-xs text-slate-500 mb-6">
-                For students &amp; learning shop accounting
+                Temporary ₹1 payment testing plan
               </p>
 
               <div className="space-y-3 mb-8 text-left">
                 {[
                   'Learning mode & ledger practice',
                   'Up to 10 practice vouchers',
-                  'No commercial business use',
+                  'Full checkout & Razorpay test flow',
                   'Standard financial reports demo'
                 ].map((item, idx) => (
                   <div key={idx} className="flex items-start gap-2.5">
@@ -429,16 +429,14 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
               </div>
             </div>
 
-            <a
+            <button
               id="btn-pricing-educational"
-              href="https://zenterprime.vercel.app"
-              target="_blank"
-              rel="noopener noreferrer"
+              type="button"
+              onClick={() => onSelectPlan(PLANS.educational, null)}
               className="secondary-btn w-full text-xs sm:text-sm font-semibold py-3 px-4 rounded-[6px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <span>Launch Educational Web</span>
-              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-            </a>
+              Get Educational Plan (₹1)
+            </button>
           </div>
 
           {/* 2. Standard Plan */}

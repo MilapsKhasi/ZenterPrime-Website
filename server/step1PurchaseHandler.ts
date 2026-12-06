@@ -3,6 +3,7 @@ import argon2 from 'argon2';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export type Step1AllowedPlan =
+  | 'EDUCATIONAL'
   | 'STANDARD_MONTHLY'
   | 'STANDARD_YEARLY'
   | 'STANDARD_LIFETIME'
@@ -182,6 +183,7 @@ function isStep1RateLimited(ip: string): boolean {
 }
 
 const ALLOWED_STEP1_PLANS = new Set<Step1AllowedPlan>([
+  'EDUCATIONAL',
   'STANDARD_MONTHLY',
   'STANDARD_YEARLY',
   'STANDARD_LIFETIME',
@@ -324,11 +326,13 @@ export async function processStep1CustomerDetails(
       parallelism: 1,
     });
 
+    const dbPlan = normalizedPlan === 'EDUCATIONAL' ? 'STANDARD_MONTHLY' : normalizedPlan;
+
     const { data, error } = await anonClient.rpc('create_license_purchase_step1', {
       p_email: normalizedEmail,
       p_business_name: cleanBusinessName,
       p_pin_hash: pinHash,
-      p_plan: normalizedPlan,
+      p_plan: dbPlan,
     });
 
     const row = (Array.isArray(data) ? data[0] : data) as
@@ -359,7 +363,10 @@ export async function processStep1CustomerDetails(
     }
 
     const alreadyExists = Boolean(row.already_exists);
-    const returnedPlan = normalizePlanInput(row.plan) || normalizedPlan;
+    const returnedPlan =
+      normalizedPlan === 'EDUCATIONAL'
+        ? 'EDUCATIONAL'
+        : normalizePlanInput(row.plan) || normalizedPlan;
 
     const summary: SavedPurchaseSummary = {
       purchaseId: row.purchase_id,
