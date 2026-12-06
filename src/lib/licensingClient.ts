@@ -142,8 +142,8 @@ interface PlanSpec {
 }
 
 const PLAN_SPECS: Record<string, PlanSpec> = {
-  educational: { tier: 'standard', duration: 'monthly', name: 'Educational (Test)', amountInr: 1 },
-  EDUCATIONAL: { tier: 'standard', duration: 'monthly', name: 'Educational (Test)', amountInr: 1 },
+  educational: { tier: 'standard', duration: 'monthly', name: 'Educational (Free)', amountInr: 0 },
+  EDUCATIONAL: { tier: 'standard', duration: 'monthly', name: 'Educational (Free)', amountInr: 0 },
   'standard-monthly': { tier: 'standard', duration: 'monthly', name: 'Standard Monthly', amountInr: 499 },
   'standard-yearly': { tier: 'standard', duration: 'yearly', name: 'Standard Yearly', amountInr: 4999 },
   'standard-lifetime': { tier: 'standard', duration: 'lifetime', name: 'Standard Lifetime', amountInr: 24999 },

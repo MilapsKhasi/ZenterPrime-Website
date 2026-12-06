@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import argon2 from 'argon2';
+import { argon2id } from 'hash-wasm';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export type Step1AllowedPlan =
@@ -319,11 +319,14 @@ export async function processStep1CustomerDetails(
   }
 
   const saveTask = (async (): Promise<SavedPurchaseSummary> => {
-    const pinHash = await argon2.hash(rawPin, {
-      type: argon2.argon2id,
-      memoryCost: 65536,
-      timeCost: 3,
+    const pinHash = await argon2id({
+      password: rawPin,
+      salt: crypto.randomBytes(16),
       parallelism: 1,
+      iterations: 3,
+      memorySize: 65536,
+      hashLength: 32,
+      outputType: 'encoded',
     });
 
     const dbPlan = normalizedPlan === 'EDUCATIONAL' ? 'STANDARD_MONTHLY' : normalizedPlan;
