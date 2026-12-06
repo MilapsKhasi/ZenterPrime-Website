@@ -1,4 +1,4 @@
-import { processStep1CustomerDetails } from '../../server/step1PurchaseHandler.ts';
+import { processStep1CustomerDetails } from '../../server/step1PurchaseHandler.js';
 
 interface ServerlessReq {
   method?: string;
