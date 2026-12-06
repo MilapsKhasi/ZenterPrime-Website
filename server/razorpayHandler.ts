@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import Razorpay from 'razorpay';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Step1AllowedPlan } from './step1PurchaseHandler.ts';
+import type { Step1AllowedPlan } from './step1PurchaseHandler.js';
 
 export interface RazorpayHandlerResult {
   statusCode: number;
