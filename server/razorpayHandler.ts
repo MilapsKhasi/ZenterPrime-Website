@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import Razorpay from 'razorpay';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { Step1AllowedPlan } from './step1PurchaseHandler.js';
+import { isTest1InrReservation, type Step1AllowedPlan } from './step1PurchaseHandler.js';
+import {
+  recordFailedPaymentAttempt,
+  verifyAndIssueLicenseFromRazorpay,
+} from './issueLicense.js';
+import { sendLicenseIssuedEmail } from './emailService.js';
 
 export interface RazorpayHandlerResult {
   statusCode: number;
@@ -23,6 +28,14 @@ const PLAN_SPECS: Readonly<Record<Step1AllowedPlan, PlanSpec>> = Object.freeze({
     tier: 'standard',
     billingPeriod: 'monthly',
     planName: 'Educational (Test)',
+    amountInr: 1,
+    amountPaise: 100,
+  },
+  TEST_1_INR: {
+    code: 'TEST_1_INR',
+    tier: 'standard',
+    billingPeriod: 'monthly',
+    planName: 'Live Payment Test (₹1)',
     amountInr: 1,
     amountPaise: 100,
   },
@@ -79,6 +92,8 @@ const PLAN_SPECS: Readonly<Record<Step1AllowedPlan, PlanSpec>> = Object.freeze({
 const PLAN_ALIAS_MAP: Readonly<Record<string, Step1AllowedPlan>> = Object.freeze({
   educational: 'EDUCATIONAL',
   'educational-free': 'EDUCATIONAL',
+  'test-1-inr': 'TEST_1_INR',
+  test_1_inr: 'TEST_1_INR',
   'standard-monthly': 'STANDARD_MONTHLY',
   standard_monthly: 'STANDARD_MONTHLY',
   'standard-yearly': 'STANDARD_YEARLY',
@@ -114,6 +129,7 @@ const RZP_ID_REGEX = /^[a-zA-Z0-9_]{4,80}$/;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_REQUESTS_PER_WINDOW = 40;
 const rateLimitMap = new Map<string, number[]>();
+const test1InrOrderIds = new Set<string>();
 
 const DEFAULT_PUBLIC_SUPABASE_URL = 'https://blbaolnlzohguwqiyflg.supabase.co';
 const DEFAULT_PUBLIC_SUPABASE_ANON_KEY =
@@ -391,6 +407,7 @@ async function issueAndRecordLicense(params: {
   idempotencyKey: string;
   paymentReference: string;
   razorpayOrderId: string;
+  razorpaySignature?: string;
   purchaseId?: string;
   amountInr: number;
   gateway: 'razorpay' | 'coupon_free_period';
@@ -419,15 +436,27 @@ async function issueAndRecordLicense(params: {
     throw new Error('License issuance returned an empty record.');
   }
 
+  const amountPaise =
+    params.gateway === 'coupon_free_period'
+      ? 0
+      : params.planSpec.code === 'EDUCATIONAL' || params.planSpec.code === 'TEST_1_INR'
+      ? 100
+      : params.planSpec.amountPaise;
+
   const serviceClient = getSupabaseServiceClient();
   if (serviceClient) {
     try {
       await serviceClient
         .from('licenses')
         .update({
+          payment_id: params.paymentReference,
           payment_reference: params.paymentReference,
+          razorpay_order_id: params.razorpayOrderId || null,
+          reservation_id: params.purchaseId || null,
           payment_status: 'paid',
           amount_paid: params.amountInr,
+          amount_paise: amountPaise,
+          ...(params.planSpec.code === 'TEST_1_INR' ? { edition: params.planSpec.planName } : {}),
           metadata: {
             gateway: params.gateway,
             razorpay_order_id: params.razorpayOrderId,
@@ -441,10 +470,16 @@ async function issueAndRecordLicense(params: {
       await serviceClient.from('license_payments').upsert(
         {
           license_id: row.license_id,
+          reservation_id: params.purchaseId || null,
           email: params.email,
           amount_inr: params.amountInr,
+          amount_paise: amountPaise,
+          currency: 'INR',
           payment_status: 'paid',
+          payment_id: params.paymentReference,
           payment_reference: params.paymentReference,
+          razorpay_order_id: params.razorpayOrderId || null,
+          ...(params.razorpaySignature ? { razorpay_signature: params.razorpaySignature } : {}),
           gateway: params.gateway,
           metadata: {
             razorpay_order_id: params.razorpayOrderId,
@@ -456,13 +491,69 @@ async function issueAndRecordLicense(params: {
       );
 
       if (params.purchaseId) {
+        const expectedAmountPaise =
+          params.planSpec.code === 'EDUCATIONAL'
+            ? PLAN_SPECS.STANDARD_MONTHLY.amountPaise
+            : params.planSpec.amountPaise;
+
         await serviceClient
           .from('license_reservation')
-          .update({ status: 'paid' })
+          .update({
+            status: 'paid',
+            expected_amount_paise: expectedAmountPaise,
+            converted_license_id: row.license_id,
+            converted_at: new Date().toISOString(),
+          })
           .eq('id', params.purchaseId);
       }
     } catch (syncErr) {
       console.error('Non-fatal service-role payment audit sync warning:', syncErr);
+    }
+  } else {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const validReservationUuid =
+      params.purchaseId && uuidRegex.test(params.purchaseId) ? params.purchaseId : null;
+    try {
+      await anonClient.rpc('zp_record_paid_checkout_anon', {
+        p_license_id: row.license_id,
+        p_reservation_id: validReservationUuid,
+        p_email: params.email,
+        p_razorpay_order_id: params.razorpayOrderId || '',
+        p_payment_id: params.paymentReference,
+        p_razorpay_signature: params.razorpaySignature || null,
+        p_amount_inr: params.amountInr,
+        p_amount_paise: amountPaise,
+        p_gateway: params.gateway,
+        p_metadata: {
+          razorpay_order_id: params.razorpayOrderId,
+          razorpay_payment_id: params.paymentReference,
+          ...(params.purchaseId ? { purchase_id: params.purchaseId } : {}),
+          ...(params.couponCode ? { coupon_code: params.couponCode } : {}),
+        },
+      });
+    } catch (syncErr) {
+      console.warn('Non-fatal anon payment audit sync warning:', syncErr);
+    }
+  }
+
+  const resolvedDisplayEdition =
+    params.planSpec.code === 'EDUCATIONAL' || params.planSpec.code === 'TEST_1_INR'
+      ? params.planSpec.planName
+      : row.edition;
+
+  if (row.activation_key && !row.already_issued) {
+    try {
+      await sendLicenseIssuedEmail({
+        toEmail: params.email,
+        businessName: params.businessName,
+        planName: resolvedDisplayEdition,
+        billingDuration: row.billing_period,
+        activationKey: row.activation_key,
+        expiresAt: row.expires_at,
+        paymentId: params.paymentReference,
+      });
+    } catch (emailErr) {
+      console.warn('Non-fatal Resend email warning:', emailErr);
     }
   }
 
@@ -470,7 +561,9 @@ async function issueAndRecordLicense(params: {
     row,
     params.paymentReference,
     params.amountInr,
-    params.planSpec.code === 'EDUCATIONAL' ? params.planSpec.planName : undefined
+    params.planSpec.code === 'EDUCATIONAL' || params.planSpec.code === 'TEST_1_INR'
+      ? params.planSpec.planName
+      : undefined
   );
 }
 
@@ -545,6 +638,7 @@ export async function processCreateRazorpayOrder(
       couponCode &&
       FOUNDING_COUPON_CODES.has(couponCode) &&
       planSpec.code !== 'EDUCATIONAL' &&
+      planSpec.code !== 'TEST_1_INR' &&
       planSpec.billingPeriod !== 'lifetime'
     ) {
       if (!email || !EMAIL_REGEX.test(email) || businessName.length < 2) {
@@ -691,6 +785,60 @@ export async function processCreateRazorpayOrder(
       notes,
     });
 
+    if (notes.plan === 'TEST_1_INR') {
+      test1InrOrderIds.add(order.id);
+    }
+
+    // Attach order_id and expected_amount_paise to public.license_reservation
+    const serviceClient = getSupabaseServiceClient();
+    const anonClient = getSupabaseAnonClient();
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const validPurchaseUuid = purchaseId && uuidRegex.test(purchaseId) ? purchaseId : null;
+
+    if (serviceClient) {
+      try {
+        if (validPurchaseUuid) {
+          await serviceClient
+            .from('license_reservation')
+            .update({
+              razorpay_order_id: order.id,
+              expected_amount_paise: amountPaise,
+              currency,
+              status: 'pending_payment',
+            })
+            .eq('id', validPurchaseUuid)
+            .in('status', ['reserved', 'pending_payment', 'failed']);
+        } else if (email && businessName.length >= 2 && ZPIN_REGEX.test(zPin) && notes.plan) {
+          await serviceClient.rpc('zp_create_order_reservation', {
+            p_email: email,
+            p_business_name: businessName,
+            p_raw_pin: zPin,
+            p_plan:
+              notes.plan === 'EDUCATIONAL' || notes.plan === 'TEST_1_INR'
+                ? 'STANDARD_MONTHLY'
+                : notes.plan,
+            p_razorpay_order_id: order.id,
+            p_expected_amount_paise: amountPaise,
+            p_currency: currency,
+            p_reservation_id: null,
+          });
+        }
+      } catch (reserveErr) {
+        console.warn('Non-fatal reservation order_id sync warning:', reserveErr);
+      }
+    } else if (anonClient && validPurchaseUuid) {
+      try {
+        await anonClient.rpc('zp_attach_order_to_reservation', {
+          p_reservation_id: validPurchaseUuid,
+          p_razorpay_order_id: order.id,
+          p_expected_amount_paise: amountPaise,
+          p_currency: currency,
+        });
+      } catch (reserveErr) {
+        console.warn('Non-fatal anon reservation order_id sync warning:', reserveErr);
+      }
+    }
+
     return {
       statusCode: 200,
       body: {
@@ -811,6 +959,27 @@ export async function processVerifyRazorpayPayment(
   }
 
   if (!signatureMatches) {
+    const anonClient = getSupabaseAnonClient();
+    await recordFailedPaymentAttempt({
+      orderId,
+      paymentId,
+      signature,
+      reason: 'Invalid Razorpay payment signature',
+      metadata: { stage: 'signature_verification' },
+    });
+    if (!getSupabaseServiceClient() && anonClient) {
+      try {
+        await anonClient.rpc('zp_record_failed_payment', {
+          p_razorpay_order_id: orderId,
+          p_payment_id: paymentId,
+          p_reason: 'Invalid Razorpay payment signature',
+          p_metadata: { stage: 'signature_verification' },
+          p_razorpay_signature: signature,
+        });
+      } catch {
+        // Ignore if RPC not yet deployed
+      }
+    }
     return {
       statusCode: 400,
       body: {
@@ -821,7 +990,32 @@ export async function processVerifyRazorpayPayment(
     };
   }
 
-  // If ZenterPrime checkout fields are included, issue & persist the license record after verified payment
+  // Prefer strict atomic reservation->license issuance when SUPABASE_SERVICE_ROLE_KEY & order reservation exist
+  const serviceClient = getSupabaseServiceClient();
+  const bodyPlanSpec = resolvePlanSpec(body.plan);
+  const isTest1InrCheckout =
+    bodyPlanSpec?.code === 'TEST_1_INR' ||
+    test1InrOrderIds.has(orderId) ||
+    isTest1InrReservation(typeof body.purchaseId === 'string' ? body.purchaseId : null);
+
+  if (serviceClient && !isTest1InrCheckout) {
+    const { data: orderReservation } = await serviceClient
+      .from('license_reservation')
+      .select('id, razorpay_order_id')
+      .eq('razorpay_order_id', orderId)
+      .maybeSingle();
+
+    if (orderReservation?.id) {
+      const atomicResult = await verifyAndIssueLicenseFromRazorpay({
+        orderId,
+        paymentId,
+        signature,
+      });
+      return atomicResult;
+    }
+  }
+
+  // If ZenterPrime checkout fields are included, verify with Razorpay API & issue license
   const hasCheckoutContext =
     typeof body.plan === 'string' &&
     typeof body.email === 'string' &&
@@ -886,6 +1080,66 @@ export async function processVerifyRazorpayPayment(
     };
   }
 
+  // Verify payment status & amount directly with Razorpay API before issuing license
+  try {
+    const razorpay = new Razorpay({
+      key_id: creds.keyId,
+      key_secret: creds.keySecret,
+    });
+    let rzpPayment = (await razorpay.payments.fetch(paymentId)) as {
+      order_id?: string | null;
+      status?: string;
+      amount?: number | string;
+      currency?: string;
+      error_description?: string | null;
+      error_reason?: string | null;
+    };
+
+    if (rzpPayment && rzpPayment.order_id === orderId && rzpPayment.status === 'authorized') {
+      rzpPayment = (await razorpay.payments.capture(
+        paymentId,
+        planSpec.amountPaise,
+        'INR'
+      )) as typeof rzpPayment;
+    }
+
+    if (
+      !rzpPayment ||
+      rzpPayment.order_id !== orderId ||
+      Number(rzpPayment.amount) !== planSpec.amountPaise ||
+      rzpPayment.status !== 'captured'
+    ) {
+      const failReason =
+        rzpPayment?.error_description ||
+        rzpPayment?.error_reason ||
+        `Razorpay payment not captured (status: ${rzpPayment?.status || 'unknown'})`;
+      const anonClient = getSupabaseAnonClient();
+      if (anonClient) {
+        try {
+          await anonClient.rpc('zp_record_failed_payment', {
+            p_razorpay_order_id: orderId,
+            p_payment_id: paymentId,
+            p_reason: failReason,
+            p_metadata: { rzp_status: rzpPayment?.status || null },
+            p_razorpay_signature: signature,
+          });
+        } catch {
+          // Ignore if RPC not yet deployed
+        }
+      }
+      return {
+        statusCode: 400,
+        body: {
+          success: false,
+          verified: false,
+          error: `Payment was not captured (${rzpPayment?.status || 'failed'}). Your reservation remains saved so you can retry.`,
+        },
+      };
+    }
+  } catch (fetchErr) {
+    console.warn('Razorpay payment fetch check warning:', fetchErr);
+  }
+
   try {
     const idempotencyKey =
       typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
@@ -900,6 +1154,7 @@ export async function processVerifyRazorpayPayment(
       idempotencyKey,
       paymentReference: paymentId,
       razorpayOrderId: orderId,
+      razorpaySignature: signature,
       purchaseId,
       amountInr: planSpec.amountInr,
       gateway: 'razorpay',
@@ -932,4 +1187,87 @@ export async function processVerifyRazorpayPayment(
       },
     };
   }
+}
+
+export async function processRecordFailedRazorpayPayment(
+  rawBody: unknown,
+  clientIp: string
+): Promise<RazorpayHandlerResult> {
+  if (isRateLimited(clientIp)) {
+    return {
+      statusCode: 429,
+      body: { error: 'Too many requests. Please wait a moment and try again.' },
+    };
+  }
+
+  const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as {
+    razorpay_order_id?: unknown;
+    orderId?: unknown;
+    razorpay_payment_id?: unknown;
+    paymentId?: unknown;
+    reason?: unknown;
+    description?: unknown;
+    metadata?: unknown;
+  };
+
+  const orderId =
+    typeof body.razorpay_order_id === 'string'
+      ? body.razorpay_order_id.trim()
+      : typeof body.orderId === 'string'
+      ? body.orderId.trim()
+      : '';
+  const paymentId =
+    typeof body.razorpay_payment_id === 'string'
+      ? body.razorpay_payment_id.trim()
+      : typeof body.paymentId === 'string'
+      ? body.paymentId.trim()
+      : '';
+  const reason =
+    typeof body.reason === 'string' && body.reason.trim()
+      ? body.reason.trim()
+      : typeof body.description === 'string' && body.description.trim()
+      ? body.description.trim()
+      : 'Razorpay payment failed';
+
+  if (!orderId || !RZP_ID_REGEX.test(orderId)) {
+    return {
+      statusCode: 400,
+      body: { success: false, error: 'Valid razorpay_order_id is required.' },
+    };
+  }
+
+  const safePaymentId = paymentId && RZP_ID_REGEX.test(paymentId) ? paymentId : null;
+  const safeMeta =
+    body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+      ? (body.metadata as Record<string, unknown>)
+      : {};
+
+  if (getSupabaseServiceClient()) {
+    await recordFailedPaymentAttempt({
+      orderId,
+      paymentId: safePaymentId,
+      reason,
+      metadata: safeMeta,
+    });
+  } else {
+    const anonClient = getSupabaseAnonClient();
+    if (anonClient) {
+      try {
+        await anonClient.rpc('zp_record_failed_payment', {
+          p_razorpay_order_id: orderId,
+          p_payment_id: safePaymentId,
+          p_reason: reason.slice(0, 500),
+          p_metadata: safeMeta,
+          p_razorpay_signature: null,
+        });
+      } catch (err) {
+        console.warn('Anon failed payment RPC warning:', err);
+      }
+    }
+  }
+
+  return {
+    statusCode: 200,
+    body: { success: true, recorded: true },
+  };
 }

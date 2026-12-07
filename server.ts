@@ -9,8 +9,13 @@ import {
 import {
   isRazorpayConfigured,
   processCreateRazorpayOrder,
+  processRecordFailedRazorpayPayment,
   processVerifyRazorpayPayment,
 } from './server/razorpayHandler.ts';
+import {
+  processAccountLogin,
+  processVerifyLicenseKey,
+} from './server/accountHandler.ts';
 
 async function startServer() {
   const app = express();
@@ -25,13 +30,13 @@ async function startServer() {
     });
   });
 
-  // Step 1 Customer Details Backend Storage -> public.license_purchases
+  // Step 1 Customer Details Backend Storage -> public.license_reservation
   app.post('/api/license-purchases/step1', async (req: Request, res: Response) => {
     const result = await processStep1CustomerDetails(req.body, req.ip || 'unknown');
     return res.status(result.statusCode).json(result.body);
   });
 
-  // Razorpay Order Creation (STEP 1)
+  // Razorpay Order Creation (Part A)
   const handleCreateOrder = async (req: Request, res: Response) => {
     const result = await processCreateRazorpayOrder(req.body, req.ip || 'unknown');
     return res.status(result.statusCode).json(result.body);
@@ -39,13 +44,31 @@ async function startServer() {
   app.post('/api/create-order', handleCreateOrder);
   app.post('/api/razorpay/create-order', handleCreateOrder);
 
-  // Razorpay Signature Verification & License Issuance (STEP 3)
+  // Razorpay Signature Verification & Atomic License Issuance (Part B)
   const handleVerifyPayment = async (req: Request, res: Response) => {
     const result = await processVerifyRazorpayPayment(req.body, req.ip || 'unknown');
     return res.status(result.statusCode).json(result.body);
   };
   app.post('/api/verify-payment', handleVerifyPayment);
   app.post('/api/razorpay/verify', handleVerifyPayment);
+
+  // Razorpay Failed Payment Logger (Part C)
+  app.post('/api/razorpay/payment-failed', async (req: Request, res: Response) => {
+    const result = await processRecordFailedRazorpayPayment(req.body, req.ip || 'unknown');
+    return res.status(result.statusCode).json(result.body);
+  });
+
+  // Account Login (Paid Licenses + Reserved Accounts awaiting payment completion)
+  app.post('/api/account/login', async (req: Request, res: Response) => {
+    const result = await processAccountLogin(req.body, req.ip || 'unknown');
+    return res.status(result.statusCode).json(result.body);
+  });
+
+  // Email + License Key Verification (SHA-256 lookup in public.licenses)
+  app.post('/api/licenses/verify-key', async (req: Request, res: Response) => {
+    const result = await processVerifyLicenseKey(req.body, req.ip || 'unknown');
+    return res.status(result.statusCode).json(result.body);
+  });
 
   const methodNotAllowed = (_req: Request, res: Response) => {
     return res.status(405).json({ error: 'Method not allowed. Use POST.' });
@@ -55,6 +78,9 @@ async function startServer() {
   app.all('/api/razorpay/create-order', methodNotAllowed);
   app.all('/api/verify-payment', methodNotAllowed);
   app.all('/api/razorpay/verify', methodNotAllowed);
+  app.all('/api/razorpay/payment-failed', methodNotAllowed);
+  app.all('/api/account/login', methodNotAllowed);
+  app.all('/api/licenses/verify-key', methodNotAllowed);
 
   app.use('/api', (_req: Request, res: Response) => {
     return res.status(404).json({ error: 'API endpoint not found.' });

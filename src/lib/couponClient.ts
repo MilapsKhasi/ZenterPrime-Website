@@ -256,10 +256,10 @@ export function getCouponBenefitForPlan(
   const verified = resolveVerifiedCoupon(coupon);
   if (!verified) return null;
 
-  if (plan.id === 'educational') {
+  if (plan.id === 'educational' || plan.id === 'test-1-inr') {
     return {
       isEligible: false,
-      headline: 'Not applicable to Educational test plan',
+      headline: 'Not applicable to test plan',
       detail: 'The Founding 5 free first-period benefit applies only to Standard and Professional plans.',
       dueNowFormatted: plan.formattedPrice,
       dueNowAmount: plan.price,

@@ -19,7 +19,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   latestRelease = DEFAULT_APP_RELEASE,
   onNavigate, 
   onScrollTo, 
-  onGetStarted 
+  onGetStarted
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
@@ -84,32 +84,32 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           {/* Center: Navigation Links */}
-          <nav className="hidden lg:flex items-center space-x-7">
+          <nav className="hidden lg:flex items-center space-x-5 xl:space-x-7">
             <button 
               id="nav-link-features" 
               onClick={() => handleSectionClick('features')}
-              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer"
+              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer whitespace-nowrap"
             >
               Features
             </button>
             <button 
               id="nav-link-gst-billing" 
               onClick={() => handleSectionClick('gst-billing')}
-              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer"
+              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer whitespace-nowrap"
             >
               GST Billing
             </button>
             <button 
               id="nav-link-pricing" 
               onClick={() => handleSectionClick('pricing')}
-              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer"
+              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer whitespace-nowrap"
             >
               Pricing
             </button>
             <button 
               id="nav-link-support" 
               onClick={() => handleSectionClick('faq')}
-              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer"
+              className="text-[14px] font-medium text-slate-700 hover:text-[#4338ca] transition-colors cursor-pointer whitespace-nowrap"
             >
               Support
             </button>

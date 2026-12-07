@@ -57,6 +57,30 @@ BEGIN
   END LOOP;
 END $$;
 
+ALTER TABLE public.license_reservation
+  ADD COLUMN IF NOT EXISTS expected_amount_paise integer;
+
+CREATE OR REPLACE FUNCTION public.resolve_plan_expected_amount_paise(p_plan text)
+RETURNS integer
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE pg_catalog.upper(pg_catalog.regexp_replace(pg_catalog.btrim(coalesce(p_plan, '')), '[\s-]+', '_', 'g'))
+    WHEN 'STANDARD_MONTHLY' THEN 49900
+    WHEN 'STANDARD_YEARLY' THEN 499900
+    WHEN 'STANDARD_LIFETIME' THEN 2499900
+    WHEN 'PROFESSIONAL_MONTHLY' THEN 99900
+    WHEN 'PROFESSIONAL_YEARLY' THEN 999900
+    WHEN 'PROFESSIONAL_LIFETIME' THEN 4999900
+    ELSE NULL
+  END;
+$$;
+
+UPDATE public.license_reservation
+SET expected_amount_paise = public.resolve_plan_expected_amount_paise(plan)
+WHERE public.resolve_plan_expected_amount_paise(plan) IS NOT NULL
+  AND expected_amount_paise IS DISTINCT FROM public.resolve_plan_expected_amount_paise(plan);
+
 DROP FUNCTION IF EXISTS public.create_license_purchase_step1(text, text, text);
 DROP FUNCTION IF EXISTS public.create_license_purchase_step1(text, text, text, text);
 DROP FUNCTION IF EXISTS public.create_license_purchase_step1(text, text, text, text, text);
@@ -73,6 +97,7 @@ RETURNS TABLE (
   business_name text,
   plan text,
   status text,
+  expected_amount_paise integer,
   created_at timestamptz,
   already_exists boolean
 )
@@ -85,6 +110,7 @@ DECLARE
   v_business_name text;
   v_pin_hash text;
   v_plan text;
+  v_expected_amount_paise integer;
   v_existing record;
   v_new_id uuid;
   v_created_at timestamptz;
@@ -116,19 +142,13 @@ BEGIN
   END IF;
 
   v_plan := pg_catalog.upper(pg_catalog.btrim(coalesce(p_plan, '')));
-  IF v_plan NOT IN (
-    'STANDARD_MONTHLY',
-    'STANDARD_YEARLY',
-    'STANDARD_LIFETIME',
-    'PROFESSIONAL_MONTHLY',
-    'PROFESSIONAL_YEARLY',
-    'PROFESSIONAL_LIFETIME'
-  ) THEN
+  v_expected_amount_paise := public.resolve_plan_expected_amount_paise(v_plan);
+  IF v_expected_amount_paise IS NULL THEN
     RAISE EXCEPTION 'Invalid license plan.' USING ERRCODE = '22023';
   END IF;
 
   -- Prevent duplicate pending reservations for the same customer email, business name, and plan
-  SELECT lr.id, lr.email, lr.business_name, lr.plan, lr.status, lr.created_at
+  SELECT lr.id, lr.email, lr.business_name, lr.plan, lr.status, lr.expected_amount_paise, lr.created_at
   INTO v_existing
   FROM public.license_reservation lr
   WHERE pg_catalog.lower(lr.email) = v_email
@@ -139,6 +159,12 @@ BEGIN
   LIMIT 1;
 
   IF FOUND THEN
+    IF v_existing.expected_amount_paise IS DISTINCT FROM v_expected_amount_paise THEN
+      UPDATE public.license_reservation
+      SET expected_amount_paise = v_expected_amount_paise
+      WHERE id = v_existing.id;
+    END IF;
+
     RETURN QUERY
     SELECT
       v_existing.id::text,
@@ -146,6 +172,7 @@ BEGIN
       v_existing.business_name::text,
       v_existing.plan::text,
       v_existing.status::text,
+      v_expected_amount_paise,
       v_existing.created_at::timestamptz,
       true;
     RETURN;
@@ -156,14 +183,16 @@ BEGIN
     business_name,
     pin_hash,
     plan,
-    status
+    status,
+    expected_amount_paise
   )
   VALUES (
     v_email,
     v_business_name,
     v_pin_hash,
     v_plan,
-    'reserved'
+    'reserved',
+    v_expected_amount_paise
   )
   RETURNING lr.id, lr.created_at INTO v_new_id, v_created_at;
 
@@ -174,6 +203,7 @@ BEGIN
     v_business_name::text,
     v_plan::text,
     'reserved'::text,
+    v_expected_amount_paise,
     coalesce(v_created_at, clock_timestamp()),
     false;
 END;

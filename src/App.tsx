@@ -5,6 +5,7 @@ import { Navbar, AppView } from './components/Navbar';
 import { Hero } from './components/Hero';
 import { TrustSection } from './components/TrustSection';
 import { WhyBusinessesChoose } from './components/WhyBusinessesChoose';
+import { CustomerStories } from './components/CustomerStories';
 import { GstFeatures } from './components/GstFeatures';
 import { DesktopAdvantages } from './components/DesktopAdvantages';
 import { BackupRestore } from './components/BackupRestore';
@@ -14,7 +15,7 @@ import { FAQSection } from './components/FAQSection';
 import { EnterpriseFooter } from './components/EnterpriseFooter';
 import { RenewLicense } from './components/RenewLicense';
 import { ReactivateLicense } from './components/ReactivateLicense';
-import { Modals, ModalType } from './components/Modals';
+import { Modals, ModalType, type InitialCheckoutReservation } from './components/Modals';
 import { SeoHead } from './components/SeoHead';
 import { useReleaseStatus } from './hooks/useReleaseStatus';
 import { useLatestRelease } from './hooks/useLatestRelease';
@@ -25,6 +26,7 @@ import {
 } from './config/releaseConfig';
 import { getPageSeoByPath } from './config/seoConfig';
 import type { VerifiedCouponRecord } from './lib/couponClient';
+import type { ReservedAccountPurchase } from './lib/licensingClient';
 
 const SECTION_TO_ROUTE: Record<string, string> = {
   features: '/features',
@@ -92,7 +94,10 @@ const LandingPage: React.FC<LandingPageProps> = ({
         onSelectPlan={() => onScrollTo('pricing')}
       />
 
-      {/* 4. GST Features (Timeline & Statutory Pillars) */}
+      {/* 4. Customer Stories Carousel (Indian Business Testimonials) */}
+      <CustomerStories />
+
+      {/* 5. GST Features (Timeline & Statutory Pillars) */}
       <GstFeatures />
 
       {/* 5. Desktop Advantages (Offline First, Fast Performance, Data Ownership) */}
@@ -114,7 +119,7 @@ const LandingPage: React.FC<LandingPageProps> = ({
         />
       )}
 
-      {/* 11. FAQ Section (Bordered Accordions) */}
+      {/* 9. FAQ Section (Bordered Accordions) */}
       <FAQSection displayVersion={latestRelease.displayVersion} />
     </>
   );
@@ -128,6 +133,7 @@ export function App() {
   const [activeModal, setActiveModal] = useState<ModalType>(null);
   const [selectedPlan, setSelectedPlan] = useState<PlanDetails>(PLANS['monthly']);
   const [verifiedCoupon, setVerifiedCoupon] = useState<VerifiedCouponRecord | null>(null);
+  const [initialReservation, setInitialReservation] = useState<InitialCheckoutReservation | null>(null);
 
   const normalizedPath = location.pathname.toLowerCase();
   const currentView: AppView =
@@ -174,6 +180,24 @@ export function App() {
   const handleSelectPlan = (plan: PlanDetails, coupon?: VerifiedCouponRecord | null) => {
     setSelectedPlan(plan);
     setVerifiedCoupon(coupon ?? null);
+    setInitialReservation(null);
+    setActiveModal('checkout');
+  };
+
+  // Resume payment from a reserved account after failed/incomplete payment
+  const handleResumeReservationPayment = (reservation: ReservedAccountPurchase, zPin: string) => {
+    const planSlug = reservation.plan.toLowerCase().replace(/_/g, '-') as keyof typeof PLANS;
+    const matchedPlan = PLANS[planSlug] || PLANS['standard-yearly'];
+    setSelectedPlan(matchedPlan);
+    setVerifiedCoupon(null);
+    setInitialReservation({
+      purchaseId: reservation.purchaseId,
+      email: reservation.email,
+      businessName: reservation.businessName,
+      plan: reservation.plan,
+      zPin,
+      createdAt: reservation.createdAt,
+    });
     setActiveModal('checkout');
   };
 
@@ -232,6 +256,7 @@ export function App() {
                 onBackToHome={() => navigateTo('landing')}
                 onNavigateToPricing={() => handleScrollTo('pricing')}
                 onContactSupport={() => setActiveModal('contact')}
+                onResumeReservationPayment={handleResumeReservationPayment}
               />
             }
           />
@@ -255,10 +280,12 @@ export function App() {
         onClose={() => {
           setActiveModal(null);
           setVerifiedCoupon(null);
+          setInitialReservation(null);
         }}
         onViewCountdown={() => handleScrollTo('launch-countdown')}
         selectedPlan={selectedPlan}
         verifiedCoupon={verifiedCoupon}
+        initialReservation={initialReservation}
         onPlanChange={setSelectedPlan}
         onLicenseIssued={() => {
           if (isProductReleased()) {

@@ -184,7 +184,7 @@ export async function createRazorpayOrder(
         email: payload.email.trim().toLowerCase(),
         businessName: payload.businessName.trim(),
         ...(payload.couponCode ? { couponCode: payload.couponCode.trim().toUpperCase() } : {}),
-        ...(payload.couponCode && payload.zPin ? { zPin: payload.zPin.trim() } : {}),
+        ...(payload.zPin ? { zPin: payload.zPin.trim() } : {}),
         ...(payload.idempotencyKey ? { idempotencyKey: payload.idempotencyKey } : {}),
       }),
     });
@@ -324,4 +324,33 @@ export async function verifyRazorpayPayment(
   }
 
   return parsed.license;
+}
+
+/**
+ * Records a failed Razorpay payment attempt in license_payments (status = 'failed')
+ * without issuing a license, keeping the reservation in 'reserved' state.
+ */
+export async function recordRazorpayPaymentFailure(payload: {
+  razorpay_order_id: string;
+  razorpay_payment_id?: string;
+  reason?: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  if (!payload.razorpay_order_id) return;
+  try {
+    await fetch('/api/razorpay/payment-failed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        razorpay_order_id: payload.razorpay_order_id,
+        ...(payload.razorpay_payment_id
+          ? { razorpay_payment_id: payload.razorpay_payment_id }
+          : {}),
+        ...(payload.reason ? { reason: payload.reason } : {}),
+        ...(payload.metadata ? { metadata: payload.metadata } : {}),
+      }),
+    });
+  } catch {
+    // Non-blocking audit call
+  }
 }

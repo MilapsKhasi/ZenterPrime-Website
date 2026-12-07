@@ -2,6 +2,7 @@ import { supabase, type AccountLicenseSummary } from './supabase';
 
 export type Step1PurchasePlan =
   | 'EDUCATIONAL'
+  | 'TEST_1_INR'
   | 'STANDARD_MONTHLY'
   | 'STANDARD_YEARLY'
   | 'STANDARD_LIFETIME'
@@ -13,6 +14,9 @@ const STEP1_PLAN_BY_SELECTION_ID: Record<string, Step1PurchasePlan> = {
   educational: 'EDUCATIONAL',
   'educational-free': 'EDUCATIONAL',
   EDUCATIONAL: 'EDUCATIONAL',
+  'test-1-inr': 'TEST_1_INR',
+  test_1_inr: 'TEST_1_INR',
+  TEST_1_INR: 'TEST_1_INR',
   'standard-monthly': 'STANDARD_MONTHLY',
   standard_monthly: 'STANDARD_MONTHLY',
   STANDARD_MONTHLY: 'STANDARD_MONTHLY',
@@ -144,6 +148,8 @@ interface PlanSpec {
 const PLAN_SPECS: Record<string, PlanSpec> = {
   educational: { tier: 'standard', duration: 'monthly', name: 'Educational (Free)', amountInr: 0 },
   EDUCATIONAL: { tier: 'standard', duration: 'monthly', name: 'Educational (Free)', amountInr: 0 },
+  'test-1-inr': { tier: 'standard', duration: 'monthly', name: 'Live Payment Test (₹1)', amountInr: 1 },
+  TEST_1_INR: { tier: 'standard', duration: 'monthly', name: 'Live Payment Test (₹1)', amountInr: 1 },
   'standard-monthly': { tier: 'standard', duration: 'monthly', name: 'Standard Monthly', amountInr: 499 },
   'standard-yearly': { tier: 'standard', duration: 'yearly', name: 'Standard Yearly', amountInr: 4999 },
   'standard-lifetime': { tier: 'standard', duration: 'lifetime', name: 'Standard Lifetime', amountInr: 24999 },
@@ -345,4 +351,137 @@ export async function renewAccountLicenseDirectly(payload: {
   }
 
   return mapIssuedRow(row);
+}
+
+export interface ReservedAccountPurchase {
+  purchaseId: string;
+  email: string;
+  businessName: string;
+  plan: Step1PurchasePlan;
+  planName: string;
+  status: string;
+  expectedAmountPaise: number | null;
+  razorpayOrderId: string | null;
+  createdAt: string;
+}
+
+export async function loginCustomerAccount(payload: {
+  email: string;
+  zPin: string;
+}): Promise<{
+  success: boolean;
+  licenses: AccountLicenseSummary[];
+  pendingReservations: ReservedAccountPurchase[];
+  error?: string;
+}> {
+  try {
+    const response = await fetch('/api/account/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: payload.email.trim().toLowerCase(),
+        zPin: payload.zPin.trim(),
+      }),
+    });
+
+    const text = await response.text();
+    let parsed: {
+      success?: boolean;
+      licenses?: AccountLicenseSummary[];
+      pendingReservations?: ReservedAccountPurchase[];
+      error?: string;
+    };
+    try {
+      parsed = JSON.parse(text) as typeof parsed;
+    } catch {
+      return await fallbackAnonAccountLookup(payload);
+    }
+
+    if (!response.ok || !parsed.success) {
+      return {
+        success: false,
+        licenses: [],
+        pendingReservations: [],
+        error: parsed.error || 'Invalid email address or Security Z-PIN.',
+      };
+    }
+
+    return {
+      success: true,
+      licenses: parsed.licenses || [],
+      pendingReservations: parsed.pendingReservations || [],
+    };
+  } catch {
+    return await fallbackAnonAccountLookup(payload);
+  }
+}
+
+async function fallbackAnonAccountLookup(payload: {
+  email: string;
+  zPin: string;
+}): Promise<{
+  success: boolean;
+  licenses: AccountLicenseSummary[];
+  pendingReservations: ReservedAccountPurchase[];
+  error?: string;
+}> {
+  const paidResult = await fetchAccountLicenseSummaries(payload);
+  return {
+    success: paidResult.success,
+    licenses: paidResult.licenses,
+    pendingReservations: [],
+    error: paidResult.error,
+  };
+}
+
+export async function verifyLicenseAccessWithKey(payload: {
+  email: string;
+  licenseKey: string;
+}): Promise<{
+  success: boolean;
+  authorized: boolean;
+  license?: AccountLicenseSummary;
+  error?: string;
+}> {
+  try {
+    const response = await fetch('/api/licenses/verify-key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: payload.email.trim().toLowerCase(),
+        licenseKey: payload.licenseKey.trim().toUpperCase(),
+      }),
+    });
+
+    const text = await response.text();
+    const parsed = JSON.parse(text) as {
+      success?: boolean;
+      authorized?: boolean;
+      license?: AccountLicenseSummary;
+      error?: string;
+    };
+
+    if (!response.ok || !parsed.authorized || !parsed.license) {
+      return {
+        success: false,
+        authorized: false,
+        error: parsed.error || 'No paid license matches this email address and license key.',
+      };
+    }
+
+    return {
+      success: true,
+      authorized: true,
+      license: parsed.license,
+    };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      authorized: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify license key right now. Please try again.',
+    };
+  }
 }

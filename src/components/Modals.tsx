@@ -29,6 +29,7 @@ import {
   resolveStep1PurchasePlan,
   savePurchaseCustomerDetails,
   type IssuedLicenseDelivery,
+  type Step1PurchasePlan,
   type Step1PurchaseRecord,
 } from '../lib/licensingClient';
 import {
@@ -41,6 +42,7 @@ import {
 import {
   createRazorpayOrder,
   loadRazorpayCheckoutScript,
+  recordRazorpayPaymentFailure,
   verifyRazorpayPayment,
 } from '../lib/razorpayClient';
 import confetti from 'canvas-confetti';
@@ -61,6 +63,15 @@ export type ModalType =
 
 export const TRIAL_WEB_URL = "https://zenterprime.vercel.app";
 
+export interface InitialCheckoutReservation {
+  purchaseId: string;
+  email: string;
+  businessName: string;
+  plan: Step1PurchasePlan;
+  zPin: string;
+  createdAt?: string;
+}
+
 interface ModalsProps {
   activeModal: ModalType;
   isReleased: boolean;
@@ -69,6 +80,7 @@ interface ModalsProps {
   onViewCountdown?: () => void;
   selectedPlan: PlanDetails;
   verifiedCoupon?: VerifiedCouponRecord | null;
+  initialReservation?: InitialCheckoutReservation | null;
   onPlanChange: (plan: PlanDetails) => void;
   onLicenseIssued?: (license: IssuedLicenseDelivery) => void;
 }
@@ -81,6 +93,7 @@ export const Modals: React.FC<ModalsProps> = ({
   onViewCountdown,
   selectedPlan,
   verifiedCoupon = null,
+  initialReservation = null,
   onLicenseIssued,
 }) => {
   const [downloadTriggered, setDownloadTriggered] = useState(false);
@@ -120,26 +133,43 @@ export const Modals: React.FC<ModalsProps> = ({
 
   useEffect(() => {
     if (activeModal === 'checkout') {
-      setCheckoutStep('account');
       setDownloadTriggered(false);
-      setAccountEmail('');
-      setAccountBusiness('');
-      setAccountPin('');
-      zPinRef.current = '';
       setShowPin(false);
       setIsSavingStep1(false);
       setIsInitiatingPayment(false);
       setCheckoutError('');
       setPaymentError('');
-      setSavedPurchase(null);
       setIssuedLicense(null);
       setCopiedKey(false);
       regenerateIdempotencyKey();
       void loadRazorpayCheckoutScript();
+
+      if (initialReservation) {
+        setAccountEmail(initialReservation.email);
+        setAccountBusiness(initialReservation.businessName);
+        setAccountPin('');
+        zPinRef.current = initialReservation.zPin;
+        setSavedPurchase({
+          purchaseId: initialReservation.purchaseId,
+          email: initialReservation.email,
+          businessName: initialReservation.businessName,
+          plan: initialReservation.plan,
+          status: 'reserved',
+          createdAt: initialReservation.createdAt || new Date().toISOString(),
+        });
+        setCheckoutStep('payment');
+      } else {
+        setCheckoutStep('account');
+        setAccountEmail('');
+        setAccountBusiness('');
+        setAccountPin('');
+        zPinRef.current = '';
+        setSavedPurchase(null);
+      }
     } else {
       zPinRef.current = '';
     }
-  }, [activeModal, selectedPlan.id]);
+  }, [activeModal, selectedPlan.id, initialReservation]);
 
   const activeCoupon = resolveVerifiedCoupon(verifiedCoupon);
   const couponTheme = activeCoupon ? getCouponThemeByCode(activeCoupon.code) : null;
@@ -360,7 +390,17 @@ export const Modals: React.FC<ModalsProps> = ({
         const failureReason =
           failureResp.error?.description ||
           failureResp.error?.reason ||
-          'Payment was not completed. You can retry safely below.';
+          'Payment was not completed. Your reservation remains saved so you can retry or log in later to complete payment.';
+        void recordRazorpayPaymentFailure({
+          razorpay_order_id: failureResp.error?.metadata?.order_id || order.orderId,
+          razorpay_payment_id: failureResp.error?.metadata?.payment_id,
+          reason: failureReason,
+          metadata: {
+            code: failureResp.error?.code || null,
+            source: failureResp.error?.source || null,
+            step: failureResp.error?.step || null,
+          },
+        });
         setPaymentError(failureReason);
         setCheckoutStep('payment');
       });
@@ -573,8 +613,8 @@ export const Modals: React.FC<ModalsProps> = ({
                             {selectedPlan.formattedPrice}
                           </span>
                           <span className="text-[11px] text-slate-500 block">
-                            {selectedPlan.id === 'educational'
-                              ? 'temporary test'
+                            {selectedPlan.id === 'educational' || selectedPlan.id === 'test-1-inr'
+                              ? 'verification check'
                               : selectedPlan.isLifetime
                               ? 'one-time'
                               : selectedPlan.isYearly
@@ -873,8 +913,8 @@ export const Modals: React.FC<ModalsProps> = ({
                             <>
                               {selectedPlan.formattedPrice}{' '}
                               <span className="text-slate-500 font-normal">
-                                ({selectedPlan.id === 'educational'
-                                  ? 'Temporary Test'
+                                ({selectedPlan.id === 'educational' || selectedPlan.id === 'test-1-inr'
+                                  ? 'Verification Check'
                                   : selectedPlan.isLifetime
                                   ? 'One-time'
                                   : selectedPlan.isYearly
@@ -1006,6 +1046,9 @@ export const Modals: React.FC<ModalsProps> = ({
                     </h4>
                     <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-[8px] p-3 max-w-sm mx-auto">
                       {checkoutError || 'Unable to verify payment and issue your license key.'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 max-w-sm mx-auto">
+                      No license key was issued. Your reservation remains saved in reserved status so you can retry now or log in later with your email and Security Z-PIN to complete payment.
                     </p>
                     <div className="flex items-center justify-center gap-3 pt-2">
                       <button

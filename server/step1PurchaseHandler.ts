@@ -4,6 +4,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export type Step1AllowedPlan =
   | 'EDUCATIONAL'
+  | 'TEST_1_INR'
   | 'STANDARD_MONTHLY'
   | 'STANDARD_YEARLY'
   | 'STANDARD_LIFETIME'
@@ -17,6 +18,7 @@ export interface SavedPurchaseSummary {
   businessName: string;
   plan: Step1AllowedPlan;
   status: string;
+  expectedAmountPaise?: number;
   alreadyExists?: boolean;
   createdAt: string;
 }
@@ -45,12 +47,24 @@ const MAX_STEP1_REQUESTS_PER_WINDOW = 20;
 const inFlightStep1 = new Map<string, Promise<SavedPurchaseSummary>>();
 const completedStep1 = new Map<string, CompletedSubmissionEntry>();
 const step1RateMap = new Map<string, number[]>();
+const test1InrReservationIds = new Set<string>();
+
+export function markTest1InrReservation(purchaseId: string): void {
+  if (purchaseId) {
+    test1InrReservationIds.add(purchaseId);
+  }
+}
+
+export function isTest1InrReservation(purchaseId: string | null | undefined): boolean {
+  return Boolean(purchaseId && test1InrReservationIds.has(purchaseId));
+}
 
 const DEFAULT_PUBLIC_SUPABASE_URL = 'https://blbaolnlzohguwqiyflg.supabase.co';
 const DEFAULT_PUBLIC_SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJsYmFvbG5sem9oZ3V3cWl5ZmxnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjgxMjY2ODgsImV4cCI6MjA4MzcwMjY4OH0.nGCG_M3-m2hNnP8Nu0aftZ1Ug0OheU5GmbGNr-Iwxxg';
 
 let cachedAnonClient: { url: string; key: string; client: SupabaseClient } | null = null;
+let cachedServiceClient: { url: string; key: string; client: SupabaseClient } | null = null;
 
 function decodeJwtRole(token: string): string | null {
   try {
@@ -154,6 +168,39 @@ function getServerSupabaseAnonClient(): SupabaseClient | null {
   return client;
 }
 
+function getServerSupabaseServiceClient(): SupabaseClient | null {
+  const config = resolveStep1SupabaseConfig();
+  const rawServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (!config || !rawServiceKey) {
+    return null;
+  }
+
+  const serviceKey = normalizeSupabaseAnonKey(rawServiceKey, config.url);
+  if (decodeJwtRole(serviceKey) !== 'service_role') {
+    return null;
+  }
+
+  if (
+    cachedServiceClient &&
+    cachedServiceClient.url === config.url &&
+    cachedServiceClient.key === serviceKey
+  ) {
+    return cachedServiceClient.client;
+  }
+
+  const client = createClient(config.url, serviceKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+
+  cachedServiceClient = { url: config.url, key: serviceKey, client };
+  return client;
+}
+
 function pruneExpiredCaches(now: number): void {
   for (const [key, entry] of completedStep1.entries()) {
     if (entry.expiresAt <= now) {
@@ -184,6 +231,7 @@ function isStep1RateLimited(ip: string): boolean {
 
 const ALLOWED_STEP1_PLANS = new Set<Step1AllowedPlan>([
   'EDUCATIONAL',
+  'TEST_1_INR',
   'STANDARD_MONTHLY',
   'STANDARD_YEARLY',
   'STANDARD_LIFETIME',
@@ -192,11 +240,23 @@ const ALLOWED_STEP1_PLANS = new Set<Step1AllowedPlan>([
   'PROFESSIONAL_LIFETIME',
 ]);
 
+type DbReservationPlan = Exclude<Step1AllowedPlan, 'EDUCATIONAL'>;
+
+const EXPECTED_AMOUNT_PAISE_BY_PLAN: Readonly<Record<DbReservationPlan, number>> = Object.freeze({
+  TEST_1_INR: 100,
+  STANDARD_MONTHLY: 49900,
+  STANDARD_YEARLY: 499900,
+  STANDARD_LIFETIME: 2499900,
+  PROFESSIONAL_MONTHLY: 99900,
+  PROFESSIONAL_YEARLY: 999900,
+  PROFESSIONAL_LIFETIME: 4999900,
+});
+
 function normalizePlanInput(rawPlan: unknown): Step1AllowedPlan | null {
   if (typeof rawPlan !== 'string') {
     return null;
   }
-  const normalized = rawPlan.trim().replace(/-/g, '_').toUpperCase();
+  const normalized = rawPlan.trim().replace(/[\s-]+/g, '_').toUpperCase();
   if (ALLOWED_STEP1_PLANS.has(normalized as Step1AllowedPlan)) {
     return normalized as Step1AllowedPlan;
   }
@@ -319,56 +379,124 @@ export async function processStep1CustomerDetails(
   }
 
   const saveTask = (async (): Promise<SavedPurchaseSummary> => {
-    const pinHash = await argon2id({
-      password: rawPin,
-      salt: crypto.randomBytes(16),
-      parallelism: 1,
-      iterations: 3,
-      memorySize: 65536,
-      hashLength: 32,
-      outputType: 'encoded',
-    });
+    const dbPlan: DbReservationPlan =
+      normalizedPlan === 'EDUCATIONAL' ? 'STANDARD_MONTHLY' : normalizedPlan;
+    const expectedAmountPaise = EXPECTED_AMOUNT_PAISE_BY_PLAN[dbPlan];
+    const serviceClient = getServerSupabaseServiceClient();
+    const rpcClient = serviceClient || anonClient;
 
-    const dbPlan = normalizedPlan === 'EDUCATIONAL' ? 'STANDARD_MONTHLY' : normalizedPlan;
+    type Step1RpcRow = {
+      purchase_id?: string;
+      email?: string;
+      business_name?: string;
+      plan?: string;
+      status?: string;
+      expected_amount_paise?: number;
+      already_exists?: boolean;
+      created_at?: string;
+    };
 
-    const { data, error } = await anonClient.rpc('create_license_purchase_step1', {
-      p_email: normalizedEmail,
-      p_business_name: cleanBusinessName,
-      p_pin_hash: pinHash,
-      p_plan: dbPlan,
-    });
+    const runStep1Rpc = async (targetPlan: DbReservationPlan) => {
+      const primaryRes = await rpcClient.rpc('zp_create_reservation_step1', {
+        p_email: normalizedEmail,
+        p_business_name: cleanBusinessName,
+        p_raw_pin: rawPin,
+        p_plan: targetPlan,
+      });
 
-    const row = (Array.isArray(data) ? data[0] : data) as
-      | {
-          purchase_id?: string;
-          email?: string;
-          business_name?: string;
-          plan?: string;
-          status?: string;
-          already_exists?: boolean;
-          created_at?: string;
-        }
-      | null
-      | undefined;
+      if (
+        primaryRes.error &&
+        (primaryRes.error.code === 'PGRST202' || primaryRes.error.code === '42883')
+      ) {
+        const pinHash = await argon2id({
+          password: rawPin,
+          salt: crypto.randomBytes(16),
+          parallelism: 1,
+          iterations: 3,
+          memorySize: 65536,
+          hashLength: 32,
+          outputType: 'encoded',
+        });
 
-    if (error || !row || !row.purchase_id) {
+        const fallbackRes = await rpcClient.rpc('create_license_purchase_step1', {
+          p_email: normalizedEmail,
+          p_business_name: cleanBusinessName,
+          p_pin_hash: pinHash,
+          p_plan: targetPlan,
+        });
+        return {
+          error: fallbackRes.error,
+          row: (Array.isArray(fallbackRes.data) ? fallbackRes.data[0] : fallbackRes.data) as
+            | Step1RpcRow
+            | null
+            | undefined,
+        };
+      }
+
+      return {
+        error: primaryRes.error,
+        row: (Array.isArray(primaryRes.data) ? primaryRes.data[0] : primaryRes.data) as
+          | Step1RpcRow
+          | null
+          | undefined,
+      };
+    };
+
+    let result = await runStep1Rpc(dbPlan);
+    let usedTest1Fallback = false;
+
+    // If the remote DB hasn't run 20261207_final_license_architecture.sql yet, TEST_1_INR
+    // raises 22023/23514 on the older plan check; store under STANDARD_MONTHLY and track 100 paise in-memory.
+    if (
+      normalizedPlan === 'TEST_1_INR' &&
+      result.error &&
+      (result.error.code === '22023' ||
+        result.error.code === '23514' ||
+        (result.error.message || '').toLowerCase().includes('invalid license plan'))
+    ) {
+      result = await runStep1Rpc('STANDARD_MONTHLY');
+      usedTest1Fallback = !result.error;
+    }
+
+    const { error: rpcError, row } = result;
+
+    if (rpcError || !row || !row.purchase_id) {
       console.error(
-        'Supabase create_license_purchase_step1 RPC failed:',
-        error?.code || 'unknown_error',
-        error?.message || ''
+        'Supabase reservation step1 RPC failed:',
+        rpcError?.code || 'unknown_error',
+        rpcError?.message || ''
       );
-      if (error?.code === 'PGRST202' || error?.code === '42883' || error?.code === '23514') {
+      if (rpcError?.code === 'PGRST202' || rpcError?.code === '42883' || rpcError?.code === '23514') {
         throw new Error(
-          'Database reservation schema or RPC (create_license_purchase_step1) needs the updated SQL migration (supabase/migrations/20261201_step1_license_purchase_rpc.sql). Please run it in your Supabase SQL Editor.'
+          'Database reservation schema or RPC needs the updated SQL migration (supabase/migrations/20261207_final_license_architecture.sql). Please run it in your Supabase SQL Editor.'
         );
       }
       throw new Error('Unable to save reservation details right now. Please try again.');
     }
 
+    if (normalizedPlan === 'TEST_1_INR') {
+      markTest1InrReservation(row.purchase_id);
+    }
+
+    if (
+      serviceClient &&
+      !usedTest1Fallback &&
+      row.expected_amount_paise !== expectedAmountPaise
+    ) {
+      try {
+        await serviceClient
+          .from('license_reservation')
+          .update({ expected_amount_paise: expectedAmountPaise })
+          .eq('id', row.purchase_id);
+      } catch (syncErr) {
+        console.error('Non-fatal service-role expected_amount_paise sync warning:', syncErr);
+      }
+    }
+
     const alreadyExists = Boolean(row.already_exists);
     const returnedPlan =
-      normalizedPlan === 'EDUCATIONAL'
-        ? 'EDUCATIONAL'
+      normalizedPlan === 'EDUCATIONAL' || normalizedPlan === 'TEST_1_INR'
+        ? normalizedPlan
         : normalizePlanInput(row.plan) || normalizedPlan;
 
     const summary: SavedPurchaseSummary = {
@@ -377,6 +505,12 @@ export async function processStep1CustomerDetails(
       businessName: row.business_name || cleanBusinessName,
       plan: returnedPlan,
       status: row.status || 'reserved',
+      expectedAmountPaise:
+        normalizedPlan === 'TEST_1_INR'
+          ? 100
+          : typeof row.expected_amount_paise === 'number'
+          ? row.expected_amount_paise
+          : expectedAmountPaise,
       alreadyExists,
       createdAt: row.created_at || new Date().toISOString(),
     };

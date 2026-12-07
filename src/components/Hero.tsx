@@ -325,7 +325,7 @@ export const Hero: React.FC<HeroProps> = ({
                 }}
               >
                 <img
-                  src="/Screenshot (594).png"
+                  src="/assets/aistudio/image_c1584394.png"
                   alt="ZenterPrime Desktop Executive Summary"
                   className="w-full h-auto object-cover block"
                   onError={(e) => {
@@ -335,7 +335,7 @@ export const Hero: React.FC<HeroProps> = ({
                       target.parentElement.innerHTML = `
                         <div class="p-12 text-center bg-gray-50 text-gray-500">
                           <p class="font-semibold text-gray-700 mb-1">ZenterPrime Desktop Executive Summary</p>
-                          <p class="text-xs text-gray-400">Please place <code class="bg-gray-200 px-1 py-0.5 rounded">Screenshot (594).png</code> inside your public assets folder.</p>
+                          <p class="text-xs text-gray-400">Unable to load <code class="bg-gray-200 px-1 py-0.5 rounded">image_c1584394.png</code>.</p>
                         </div>
                       `;
                     }

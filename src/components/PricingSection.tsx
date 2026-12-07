@@ -9,6 +9,7 @@ import {
 
 export type PlanType = 
   | 'educational' 
+  | 'test-1-inr'
   | 'standard'
   | 'standard-monthly' 
   | 'standard-yearly' 
@@ -37,6 +38,15 @@ export const PLANS: Record<PlanType, PlanDetails> = {
     price: 0,
     period: 'free learning edition',
     formattedPrice: '₹0',
+    isYearly: false,
+    isLifetime: false,
+  },
+  'test-1-inr': {
+    id: 'test-1-inr',
+    name: 'Live Payment Test (₹1)',
+    price: 1,
+    period: 'verification check',
+    formattedPrice: '₹1',
     isYearly: false,
     isLifetime: false,
   },
@@ -520,6 +530,38 @@ export const PricingSection: React.FC<PricingSectionProps> = ({ onSelectPlan }) 
             </button>
           </div>
 
+        </div>
+
+        {/* ₹1 Live Payment & License Creation Verification Plan */}
+        <div
+          id="card-pricing-test-1-inr"
+          className="max-w-6xl mx-auto mt-6 bg-white border border-[#E5E7EB] rounded-[10px] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-2xs"
+        >
+          <div className="space-y-1 text-left">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="text-sm sm:text-base font-semibold text-slate-900">
+                Live Payment Test Plan
+              </h3>
+              <span className="text-lg sm:text-xl font-extrabold text-[#4338ca] tabular-nums">
+                ₹1
+              </span>
+              <span className="text-[11px] font-medium text-slate-500">
+                one-time verification check
+              </span>
+            </div>
+            <p className="text-xs text-slate-600">
+              Runs the full reservation, Razorpay checkout, payment verification, and SHA-256 license key issuance flow for ₹1.
+            </p>
+          </div>
+
+          <button
+            id="btn-pricing-test-1-inr"
+            type="button"
+            onClick={() => onSelectPlan(PLANS['test-1-inr'], null)}
+            className="secondary-btn text-xs sm:text-sm font-semibold py-2.5 px-5 rounded-[6px] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Pay ₹1 &amp; Test License
+          </button>
         </div>
 
       </div>
