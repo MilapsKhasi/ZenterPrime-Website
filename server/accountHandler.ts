@@ -128,7 +128,6 @@ function isRateLimited(ip: string): boolean {
 function formatPlanDisplayName(planCode: string): string {
   const upper = planCode.trim().toUpperCase();
   const labels: Record<string, string> = {
-    TEST_1_INR: 'Live Payment Test (₹1)',
     STANDARD_MONTHLY: 'Standard Monthly',
     STANDARD_YEARLY: 'Standard Yearly',
     STANDARD_LIFETIME: 'Standard Lifetime',
@@ -251,8 +250,10 @@ export async function processAccountLogin(
         purchaseId: row.purchase_id,
         email: row.email,
         businessName: row.business_name,
-        plan: row.plan,
-        planName: formatPlanDisplayName(row.plan),
+        plan: row.plan === 'TEST_1_INR' ? 'STANDARD_MONTHLY' : row.plan,
+        planName: formatPlanDisplayName(
+          row.plan === 'TEST_1_INR' ? 'STANDARD_MONTHLY' : row.plan
+        ),
         status: row.status,
         expectedAmountPaise: row.expected_amount_paise,
         razorpayOrderId: row.razorpay_order_id,
@@ -283,8 +284,10 @@ export async function processAccountLogin(
                 purchaseId: row.id,
                 email: row.email,
                 businessName: row.business_name,
-                plan: row.plan,
-                planName: formatPlanDisplayName(row.plan),
+                plan: row.plan === 'TEST_1_INR' ? 'STANDARD_MONTHLY' : row.plan,
+                planName: formatPlanDisplayName(
+                  row.plan === 'TEST_1_INR' ? 'STANDARD_MONTHLY' : row.plan
+                ),
                 status: row.status,
                 expectedAmountPaise: row.expected_amount_paise,
                 razorpayOrderId: row.razorpay_order_id,
@@ -431,6 +434,11 @@ export async function processVerifyLicenseKey(
       .maybeSingle();
 
     if (!directLic) {
+      await serviceClient.from('license_events').insert({
+        actor_email: email,
+        event_type: 'license_activation_failed',
+        event_details: { source: 'service_verify_license_key' },
+      });
       return {
         statusCode: 401,
         body: {
@@ -439,6 +447,57 @@ export async function processVerifyLicenseKey(
           error: 'No paid license matches this email address and license key.',
         },
       };
+    }
+
+    if (directLic.status === 'revoked') {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          authorized: false,
+          error: 'This license has been revoked.',
+        },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    if (directLic.expires_at && new Date(directLic.expires_at).getTime() <= Date.now()) {
+      if (directLic.status !== 'expired') {
+        await serviceClient
+          .from('licenses')
+          .update({ status: 'expired', license_status: 'expired', updated_at: nowIso })
+          .eq('id', directLic.id);
+      }
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          authorized: false,
+          error: 'This license has expired. Please renew to continue.',
+        },
+      };
+    }
+
+    let finalStatus = directLic.status;
+    let finalActivatedAt = directLic.activated_at;
+    if (directLic.status === 'pending_activation') {
+      finalStatus = 'active';
+      finalActivatedAt = directLic.activated_at || nowIso;
+      await serviceClient
+        .from('licenses')
+        .update({
+          status: 'active',
+          license_status: 'active',
+          activated_at: finalActivatedAt,
+          updated_at: nowIso,
+        })
+        .eq('id', directLic.id);
+      await serviceClient.from('license_events').insert({
+        license_id: directLic.id,
+        actor_email: email,
+        event_type: 'license_activated',
+        event_details: { source: 'email_and_key_verification' },
+      });
     }
 
     return {
@@ -453,15 +512,15 @@ export async function processVerifyLicenseKey(
           plan: directLic.plan,
           billingDuration: directLic.billing_period,
           planName: directLic.edition,
-          licenseStatus: directLic.status,
+          licenseStatus: finalStatus,
           paymentStatus: directLic.payment_status,
           amountInr: directLic.amount_paid,
           licenseKeyHint: directLic.license_key_hint,
           purchasedAt: directLic.created_at,
-          activatedAt: directLic.activated_at,
+          activatedAt: finalActivatedAt,
           expiresAt: directLic.expires_at,
           isCurrentlyValid:
-            directLic.status !== 'revoked' &&
+            finalStatus === 'active' &&
             (!directLic.expires_at || new Date(directLic.expires_at).getTime() > Date.now()),
         },
       },

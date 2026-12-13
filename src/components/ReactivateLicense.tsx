@@ -1,16 +1,21 @@
 import React, { useState } from 'react';
-import { ArrowRight, Check, CreditCard, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Bell, Check, CreditCard, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { type AccountLicenseSummary } from '../lib/supabase';
 import {
   loginCustomerAccount,
   verifyLicenseAccessWithKey,
   type ReservedAccountPurchase,
 } from '../lib/licensingClient';
+import {
+  getLaunchReminderEnabled,
+  setLaunchReminderEnabled,
+} from '../lib/launchReminder';
 import { type AppReleaseInfo, DEFAULT_APP_RELEASE } from '../config/releaseConfig';
 import { SeoHead } from './SeoHead';
 import { getPageSeoByPath } from '../config/seoConfig';
 
 interface ReactivateLicenseProps {
+  isReleased?: boolean;
   latestRelease?: AppReleaseInfo;
   onBackToHome?: () => void;
   onNavigateToPricing?: () => void;
@@ -21,6 +26,7 @@ interface ReactivateLicenseProps {
 type AuthMode = 'account' | 'license-key';
 
 export const ReactivateLicense: React.FC<ReactivateLicenseProps> = ({
+  isReleased = false,
   latestRelease = DEFAULT_APP_RELEASE,
   onResumeReservationPayment,
 }) => {
@@ -34,6 +40,7 @@ export const ReactivateLicense: React.FC<ReactivateLicenseProps> = ({
   const [verified, setVerified] = useState(false);
   const [licenses, setLicenses] = useState<AccountLicenseSummary[]>([]);
   const [pendingReservations, setPendingReservations] = useState<ReservedAccountPurchase[]>([]);
+  const [reminderToggles, setReminderToggles] = useState<Record<string, boolean>>({});
   const [errorMessage, setErrorMessage] = useState('');
 
   // License Key Verification (Email + License Key -> matched against SHA-256 in licenses table)
@@ -42,6 +49,13 @@ export const ReactivateLicense: React.FC<ReactivateLicenseProps> = ({
   const [verifyingKey, setVerifyingKey] = useState(false);
   const [verifiedLicenseAccess, setVerifiedLicenseAccess] = useState<AccountLicenseSummary | null>(null);
   const [keyErrorMessage, setKeyErrorMessage] = useState('');
+
+  const handleToggleLaunchReminder = (res: ReservedAccountPurchase) => {
+    const current = reminderToggles[res.purchaseId] ?? getLaunchReminderEnabled(res.purchaseId, res.email);
+    const next = !current;
+    setLaunchReminderEnabled(res.purchaseId, next, res.email);
+    setReminderToggles((prev) => ({ ...prev, [res.purchaseId]: next }));
+  };
 
   const handleVerifyAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,6 +81,11 @@ export const ReactivateLicense: React.FC<ReactivateLicenseProps> = ({
       if (result.success && (result.licenses.length > 0 || result.pendingReservations.length > 0)) {
         setLicenses(result.licenses);
         setPendingReservations(result.pendingReservations);
+        const initialReminders: Record<string, boolean> = {};
+        for (const res of result.pendingReservations) {
+          initialReminders[res.purchaseId] = getLaunchReminderEnabled(res.purchaseId, res.email);
+        }
+        setReminderToggles(initialReminders);
         setVerified(true);
       } else if (result.success) {
         setVerified(false);
@@ -162,7 +181,9 @@ export const ReactivateLicense: React.FC<ReactivateLicenseProps> = ({
         Account Login &amp; License Access
       </h1>
       <p className="text-xs sm:text-sm text-slate-500 text-center max-w-md mb-7">
-        Sign in to check your active license, complete a reserved payment, or verify access with your license key.
+        {isReleased
+          ? 'Sign in to check your active license, complete a reserved payment, or verify access with your license key.'
+          : 'Sign in to view your reserved licenses, manage your launch-day reminder, or verify an issued license key.'}
       </p>
 
       <div className="w-full max-w-[440px] mx-auto">
@@ -286,40 +307,78 @@ export const ReactivateLicense: React.FC<ReactivateLicenseProps> = ({
                   Reserved Plan(s) — Payment Pending
                 </h2>
                 <div className="space-y-3">
-                  {pendingReservations.map((res) => (
-                    <div
-                      key={res.purchaseId}
-                      className="bg-amber-50/60 border border-amber-200 rounded-[8px] p-4 sm:p-5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs sm:text-sm text-slate-900 font-semibold">
-                          {res.planName}
+                  {pendingReservations.map((res) => {
+                    const remindEnabled =
+                      reminderToggles[res.purchaseId] ??
+                      getLaunchReminderEnabled(res.purchaseId, res.email);
+                    return (
+                      <div
+                        key={res.purchaseId}
+                        className="bg-amber-50/60 border border-amber-200 rounded-[8px] p-4 sm:p-5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs sm:text-sm text-slate-900 font-semibold">
+                            {res.planName}
+                          </p>
+                          <span className="text-[11px] font-semibold uppercase text-amber-800 bg-amber-100 px-2 py-0.5 rounded">
+                            {res.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-1">
+                          {res.businessName} · {res.email}
                         </p>
-                        <span className="text-[11px] font-semibold uppercase text-amber-800 bg-amber-100 px-2 py-0.5 rounded">
-                          {res.status}
-                        </span>
+                        {res.expectedAmountPaise ? (
+                          <p className="text-xs font-medium text-slate-800 mt-2">
+                            Reserved Plan Price: {formatAmountFromPaise(res.expectedAmountPaise)}
+                          </p>
+                        ) : null}
+
+                        {isReleased && onResumeReservationPayment ? (
+                          <button
+                            type="button"
+                            onClick={() => onResumeReservationPayment(res, zPin.trim())}
+                            className="mt-3.5 w-full primary-btn text-white py-2.5 px-4 rounded-[6px] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            <span>Complete Payment</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <div className="mt-3.5 pt-3 border-t border-amber-200/80 flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 text-xs text-slate-700">
+                              <Bell className={`w-3.5 h-3.5 shrink-0 ${remindEnabled ? 'text-[#4338ca]' : 'text-slate-400'}`} />
+                              <div>
+                                <span className="font-medium text-slate-900 block">
+                                  Remind me on launch day
+                                </span>
+                                {remindEnabled && (
+                                  <span className="text-[11px] text-emerald-700 block">
+                                    Reminder saved for 31 Dec 2026, 00:00 IST
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={remindEnabled}
+                              aria-label="Remind me on launch day"
+                              onClick={() => handleToggleLaunchReminder(res)}
+                              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                                remindEnabled ? 'bg-[#4338ca]' : 'bg-slate-300'
+                              }`}
+                            >
+                              <span
+                                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
+                                  remindEnabled ? 'translate-x-5' : 'translate-x-0'
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-600 mt-1">
-                        {res.businessName} · {res.email}
-                      </p>
-                      {res.expectedAmountPaise ? (
-                        <p className="text-xs font-medium text-slate-800 mt-2">
-                          Amount Due: {formatAmountFromPaise(res.expectedAmountPaise)}
-                        </p>
-                      ) : null}
-                      {onResumeReservationPayment && (
-                        <button
-                          type="button"
-                          onClick={() => onResumeReservationPayment(res, zPin.trim())}
-                          className="mt-3.5 w-full primary-btn text-white py-2.5 px-4 rounded-[6px] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <CreditCard className="w-3.5 h-3.5" />
-                          <span>Complete Payment</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}

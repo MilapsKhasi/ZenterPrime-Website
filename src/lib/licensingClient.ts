@@ -2,7 +2,6 @@ import { supabase, type AccountLicenseSummary } from './supabase';
 
 export type Step1PurchasePlan =
   | 'EDUCATIONAL'
-  | 'TEST_1_INR'
   | 'STANDARD_MONTHLY'
   | 'STANDARD_YEARLY'
   | 'STANDARD_LIFETIME'
@@ -14,9 +13,6 @@ const STEP1_PLAN_BY_SELECTION_ID: Record<string, Step1PurchasePlan> = {
   educational: 'EDUCATIONAL',
   'educational-free': 'EDUCATIONAL',
   EDUCATIONAL: 'EDUCATIONAL',
-  'test-1-inr': 'TEST_1_INR',
-  test_1_inr: 'TEST_1_INR',
-  TEST_1_INR: 'TEST_1_INR',
   'standard-monthly': 'STANDARD_MONTHLY',
   standard_monthly: 'STANDARD_MONTHLY',
   STANDARD_MONTHLY: 'STANDARD_MONTHLY',
@@ -148,8 +144,6 @@ interface PlanSpec {
 const PLAN_SPECS: Record<string, PlanSpec> = {
   educational: { tier: 'standard', duration: 'monthly', name: 'Educational (Free)', amountInr: 0 },
   EDUCATIONAL: { tier: 'standard', duration: 'monthly', name: 'Educational (Free)', amountInr: 0 },
-  'test-1-inr': { tier: 'standard', duration: 'monthly', name: 'Live Payment Test (₹1)', amountInr: 1 },
-  TEST_1_INR: { tier: 'standard', duration: 'monthly', name: 'Live Payment Test (₹1)', amountInr: 1 },
   'standard-monthly': { tier: 'standard', duration: 'monthly', name: 'Standard Monthly', amountInr: 499 },
   'standard-yearly': { tier: 'standard', duration: 'yearly', name: 'Standard Yearly', amountInr: 4999 },
   'standard-lifetime': { tier: 'standard', duration: 'lifetime', name: 'Standard Lifetime', amountInr: 24999 },

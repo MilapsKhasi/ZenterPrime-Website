@@ -27,6 +27,17 @@ BEGIN
     EXECUTE format('ALTER TABLE public.license_reservation DROP CONSTRAINT IF EXISTS %I', v_con.conname);
   END LOOP;
 
+  UPDATE public.license_reservation
+  SET plan = CASE pg_catalog.upper(pg_catalog.regexp_replace(pg_catalog.btrim(plan), '[\s-]+', '_', 'g'))
+    WHEN 'EDUCATIONAL' THEN 'STANDARD_MONTHLY'
+    WHEN 'STANDARD' THEN 'STANDARD_YEARLY'
+    WHEN 'MONTHLY' THEN 'PROFESSIONAL_MONTHLY'
+    WHEN 'YEARLY' THEN 'PROFESSIONAL_YEARLY'
+    WHEN 'LIFETIME' THEN 'PROFESSIONAL_LIFETIME'
+    ELSE pg_catalog.upper(pg_catalog.regexp_replace(pg_catalog.btrim(plan), '[\s-]+', '_', 'g'))
+  END
+  WHERE plan IS NOT NULL;
+
   ALTER TABLE public.license_reservation
     ADD CONSTRAINT license_reservation_plan_check
     CHECK (
@@ -39,7 +50,7 @@ BEGIN
         'PROFESSIONAL_YEARLY',
         'PROFESSIONAL_LIFETIME'
       )
-    );
+    ) NOT VALID;
 END $$;
 
 CREATE OR REPLACE FUNCTION public.resolve_plan_expected_amount_paise(p_plan text)
@@ -94,7 +105,20 @@ ALTER TABLE public.license_payments
   ADD COLUMN IF NOT EXISTS razorpay_signature text,
   ADD COLUMN IF NOT EXISTS amount_paise integer,
   ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'INR',
-  ADD COLUMN IF NOT EXISTS failure_reason text;
+  ADD COLUMN IF NOT EXISTS failure_reason text,
+  ADD COLUMN IF NOT EXISTS customer_email text,
+  ADD COLUMN IF NOT EXISTS business_name text,
+  ADD COLUMN IF NOT EXISTS plan text,
+  ADD COLUMN IF NOT EXISTS billing_period text,
+  ADD COLUMN IF NOT EXISTS order_ref text,
+  ADD COLUMN IF NOT EXISTS idempotency_key text,
+  ADD COLUMN IF NOT EXISTS provider text,
+  ADD COLUMN IF NOT EXISTS provider_order_id text,
+  ADD COLUMN IF NOT EXISTS provider_payment_id text,
+  ADD COLUMN IF NOT EXISTS amount_paid integer,
+  ADD COLUMN IF NOT EXISTS z_pin_hash text,
+  ADD COLUMN IF NOT EXISTS provider_payload jsonb,
+  ADD COLUMN IF NOT EXISTS verified_at timestamptz;
 
 DO $$
 DECLARE
@@ -113,6 +137,11 @@ BEGIN
   ALTER TABLE public.license_payments
     ADD CONSTRAINT license_payments_status_check
     CHECK (payment_status IN ('paid', 'failed', 'pending', 'refunded', 'succeeded'));
+
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'license_payments_payment_id_unique') THEN
+    ALTER TABLE public.license_payments
+      ADD CONSTRAINT license_payments_payment_id_unique UNIQUE (payment_id);
+  END IF;
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_license_payments_order_id
@@ -505,18 +534,24 @@ BEGIN
   RETURNING * INTO v_new_license;
 
   INSERT INTO public.license_payments (
-    license_id, reservation_id, email, amount_inr, amount_paise, currency,
-    payment_status, payment_id, payment_reference, razorpay_order_id, razorpay_signature, gateway, metadata
+    order_ref, idempotency_key, provider, provider_order_id, provider_payment_id,
+    razorpay_order_id, payment_id, razorpay_signature,
+    customer_email, business_name, plan, billing_period,
+    amount_paid, amount_paise, currency, payment_status,
+    z_pin_hash, license_id, reservation_id, provider_payload, verified_at
   )
   VALUES (
-    v_new_license.id, v_res.id, lower(v_res.email), v_amount_inr, p_amount_paise, v_currency,
-    'paid', v_payment_id, v_payment_id, v_order_id, v_signature, p_gateway,
-    coalesce(p_payment_metadata, '{}'::jsonb)
+    v_order_id, v_payment_id, p_gateway, v_order_id, v_payment_id,
+    v_order_id, v_payment_id, v_signature,
+    lower(v_res.email), v_res.business_name, v_tier, v_period,
+    v_amount_inr, p_amount_paise, v_currency, 'paid',
+    v_res.pin_hash, v_new_license.id, v_res.id, coalesce(p_payment_metadata, '{}'::jsonb), v_now
   )
   ON CONFLICT (payment_id) DO UPDATE
   SET license_id = EXCLUDED.license_id,
       payment_status = 'paid',
       razorpay_signature = coalesce(EXCLUDED.razorpay_signature, public.license_payments.razorpay_signature),
+      verified_at = coalesce(public.license_payments.verified_at, v_now),
       updated_at = clock_timestamp();
 
   UPDATE public.license_reservation
@@ -618,15 +653,34 @@ BEGIN
   );
 
   INSERT INTO public.license_payments (
-    license_id, reservation_id, email, amount_inr, amount_paise, currency,
-    payment_status, payment_id, payment_reference, razorpay_order_id, razorpay_signature, gateway,
-    failure_reason, metadata
+    order_ref, idempotency_key, provider, provider_order_id, provider_payment_id,
+    razorpay_order_id, payment_id, razorpay_signature,
+    customer_email, business_name, plan, billing_period,
+    amount_paid, amount_paise, currency, payment_status,
+    z_pin_hash, license_id, reservation_id, failure_reason, provider_payload
   )
   VALUES (
-    NULL, v_res.id, lower(v_res.email), round(v_amount_paise / 100.0)::integer,
-    v_amount_paise, coalesce(v_res.currency, 'INR'),
-    'failed', v_payment_id, v_payment_id, v_order_id, v_signature, 'razorpay',
-    v_reason, coalesce(p_metadata, '{}'::jsonb)
+    v_order_id,
+    'fail_' || v_order_id || '_' || coalesce(v_payment_id, extract(epoch from clock_timestamp())::text),
+    'razorpay',
+    v_order_id,
+    v_payment_id,
+    v_order_id,
+    v_payment_id,
+    v_signature,
+    lower(v_res.email),
+    v_res.business_name,
+    CASE WHEN v_res.plan LIKE 'PROFESSIONAL_%' THEN 'professional' ELSE 'standard' END,
+    CASE WHEN v_res.plan LIKE '%_LIFETIME' THEN 'lifetime' WHEN v_res.plan LIKE '%_YEARLY' THEN 'yearly' ELSE 'monthly' END,
+    round(v_amount_paise / 100.0)::integer,
+    v_amount_paise,
+    coalesce(v_res.currency, 'INR'),
+    'failed',
+    v_res.pin_hash,
+    NULL,
+    v_res.id,
+    v_reason,
+    coalesce(p_metadata, '{}'::jsonb)
   )
   ON CONFLICT (payment_id) DO UPDATE
   SET payment_status = CASE
@@ -905,29 +959,50 @@ BEGIN
       updated_at = v_now
   WHERE id = v_lic.id;
 
-  IF EXISTS (SELECT 1 FROM public.license_payments lp WHERE lp.payment_id = v_payment_id OR lp.payment_reference = v_payment_id) THEN
+  IF EXISTS (SELECT 1 FROM public.license_payments lp WHERE lp.payment_id = v_payment_id OR lp.provider_payment_id = v_payment_id) THEN
     UPDATE public.license_payments
     SET license_id = v_lic.id,
         reservation_id = coalesce(reservation_id, p_reservation_id),
-        amount_inr = CASE WHEN p_amount_inr >= 0 THEN p_amount_inr ELSE amount_inr END,
+        amount_paid = CASE WHEN p_amount_inr >= 0 THEN p_amount_inr ELSE amount_paid END,
         amount_paise = CASE WHEN p_amount_paise >= 0 THEN p_amount_paise ELSE amount_paise END,
         payment_status = 'paid',
         razorpay_order_id = coalesce(razorpay_order_id, v_order_id),
         razorpay_signature = coalesce(v_signature, razorpay_signature),
-        gateway = coalesce(nullif(btrim(p_gateway), ''), gateway),
-        metadata = coalesce(metadata, '{}'::jsonb) || coalesce(p_metadata, '{}'::jsonb),
+        provider = coalesce(nullif(btrim(p_gateway), ''), provider),
+        provider_payload = coalesce(provider_payload, '{}'::jsonb) || coalesce(p_metadata, '{}'::jsonb),
+        verified_at = coalesce(verified_at, v_now),
         updated_at = v_now
-    WHERE payment_id = v_payment_id OR payment_reference = v_payment_id;
+    WHERE payment_id = v_payment_id OR provider_payment_id = v_payment_id;
   ELSE
     INSERT INTO public.license_payments (
-      license_id, reservation_id, email, amount_inr, amount_paise, currency,
-      payment_status, payment_id, payment_reference, razorpay_order_id, razorpay_signature, gateway, metadata
+      order_ref, idempotency_key, provider, provider_order_id, provider_payment_id,
+      razorpay_order_id, payment_id, razorpay_signature,
+      customer_email, business_name, plan, billing_period,
+      amount_paid, amount_paise, currency, payment_status,
+      z_pin_hash, license_id, reservation_id, provider_payload, verified_at
     )
     VALUES (
-      v_lic.id, p_reservation_id, v_email, greatest(coalesce(p_amount_inr, 0), 0),
-      greatest(coalesce(p_amount_paise, 0), 0), 'INR',
-      'paid', v_payment_id, v_payment_id, v_order_id, v_signature, coalesce(nullif(btrim(p_gateway), ''), 'razorpay'),
-      coalesce(p_metadata, '{}'::jsonb)
+      coalesce(v_order_id, v_payment_id),
+      v_payment_id,
+      coalesce(nullif(btrim(p_gateway), ''), 'razorpay'),
+      v_order_id,
+      v_payment_id,
+      v_order_id,
+      v_payment_id,
+      v_signature,
+      v_email,
+      coalesce(v_lic.business_name, 'Customer'),
+      v_lic.plan,
+      v_lic.billing_period,
+      greatest(coalesce(p_amount_inr, 0), 0),
+      greatest(coalesce(p_amount_paise, 0), 0),
+      'INR',
+      'paid',
+      coalesce(v_lic.z_pin_hash, 'reserved_pin'),
+      v_lic.id,
+      p_reservation_id,
+      coalesce(p_metadata, '{}'::jsonb),
+      v_now
     );
   END IF;
 
@@ -946,6 +1021,20 @@ BEGIN
         converted_at = coalesce(converted_at, v_now),
         updated_at = v_now
     WHERE razorpay_order_id = v_order_id;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.license_events e
+    WHERE e.license_id = v_lic.id AND e.event_type = 'payment_verified'
+  ) THEN
+    INSERT INTO public.license_events (
+      license_id, reservation_id, actor_email, razorpay_order_id, payment_id, event_type, event_details
+    )
+    VALUES (
+      v_lic.id, p_reservation_id, v_email, v_order_id, v_payment_id,
+      'payment_verified',
+      jsonb_build_object('amount_paise', p_amount_paise, 'currency', 'INR', 'gateway', coalesce(nullif(btrim(p_gateway), ''), 'razorpay'))
+    );
   END IF;
 
   RETURN true;

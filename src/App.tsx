@@ -5,7 +5,6 @@ import { Navbar, AppView } from './components/Navbar';
 import { Hero } from './components/Hero';
 import { TrustSection } from './components/TrustSection';
 import { WhyBusinessesChoose } from './components/WhyBusinessesChoose';
-import { CustomerStories } from './components/CustomerStories';
 import { GstFeatures } from './components/GstFeatures';
 import { DesktopAdvantages } from './components/DesktopAdvantages';
 import { BackupRestore } from './components/BackupRestore';
@@ -94,9 +93,6 @@ const LandingPage: React.FC<LandingPageProps> = ({
         onSelectPlan={() => onScrollTo('pricing')}
       />
 
-      {/* 4. Customer Stories Carousel (Indian Business Testimonials) */}
-      <CustomerStories />
-
       {/* 5. GST Features (Timeline & Statutory Pillars) */}
       <GstFeatures />
 
@@ -146,15 +142,15 @@ export function App() {
   // Backward-compatible redirect for legacy #renew / #reactivate hash URLs
   useEffect(() => {
     const hash = location.hash.toLowerCase();
-    if (hash === '#renew' || hash === '#/renew') {
+    if ((hash === '#renew' || hash === '#/renew') && release.isReleased) {
       navigate('/renew', { replace: true });
     } else if (hash === '#reactivate' || hash === '#/reactivate') {
       navigate('/reactivate', { replace: true });
     }
-  }, [location.hash, navigate]);
+  }, [location.hash, navigate, release.isReleased]);
 
   const navigateTo = (view: AppView) => {
-    if (view === 'renew') {
+    if (view === 'renew' && release.isReleased) {
       navigate('/renew');
     } else if (view === 'reactivate') {
       navigate('/reactivate');
@@ -252,6 +248,7 @@ export function App() {
             path="/reactivate"
             element={
               <ReactivateLicense
+                isReleased={release.isReleased}
                 latestRelease={latestRelease}
                 onBackToHome={() => navigateTo('landing')}
                 onNavigateToPricing={() => handleScrollTo('pricing')}

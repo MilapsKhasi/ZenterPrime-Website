@@ -1,5 +1,9 @@
 import { isStep1StorageConfigured } from '../server/step1PurchaseHandler.js';
-import { isRazorpayConfigured } from '../server/razorpayHandler.js';
+import {
+  isRazorpayConfigured,
+  isServerLaunched,
+  LAUNCH_TIMESTAMP_MS,
+} from '../server/razorpayHandler.js';
 
 interface ServerlessReq {
   method?: string;
@@ -18,10 +22,14 @@ export default async function handler(req: ServerlessReq, res: ServerlessRes) {
   }
 
   try {
+    const serverTimeMs = Date.now();
     return res.status(200).json({
       ok: true,
       step1StorageConfigured: isStep1StorageConfigured(),
       razorpayConfigured: isRazorpayConfigured(),
+      serverTimeMs,
+      launchTimestampMs: LAUNCH_TIMESTAMP_MS,
+      isReleased: isServerLaunched(serverTimeMs),
     });
   } catch (err: unknown) {
     return res.status(500).json({

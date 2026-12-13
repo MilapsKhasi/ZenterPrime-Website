@@ -8,6 +8,8 @@ import {
 } from './server/step1PurchaseHandler.ts';
 import {
   isRazorpayConfigured,
+  isServerLaunched,
+  LAUNCH_TIMESTAMP_MS,
   processCreateRazorpayOrder,
   processRecordFailedRazorpayPayment,
   processVerifyRazorpayPayment,
@@ -23,10 +25,14 @@ async function startServer() {
   app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
+    const serverTimeMs = Date.now();
     return res.json({
       ok: true,
       step1StorageConfigured: isStep1StorageConfigured(),
       razorpayConfigured: isRazorpayConfigured(),
+      serverTimeMs,
+      launchTimestampMs: LAUNCH_TIMESTAMP_MS,
+      isReleased: isServerLaunched(serverTimeMs),
     });
   });
 

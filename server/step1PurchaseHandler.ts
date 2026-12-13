@@ -4,7 +4,6 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export type Step1AllowedPlan =
   | 'EDUCATIONAL'
-  | 'TEST_1_INR'
   | 'STANDARD_MONTHLY'
   | 'STANDARD_YEARLY'
   | 'STANDARD_LIFETIME'
@@ -47,17 +46,6 @@ const MAX_STEP1_REQUESTS_PER_WINDOW = 20;
 const inFlightStep1 = new Map<string, Promise<SavedPurchaseSummary>>();
 const completedStep1 = new Map<string, CompletedSubmissionEntry>();
 const step1RateMap = new Map<string, number[]>();
-const test1InrReservationIds = new Set<string>();
-
-export function markTest1InrReservation(purchaseId: string): void {
-  if (purchaseId) {
-    test1InrReservationIds.add(purchaseId);
-  }
-}
-
-export function isTest1InrReservation(purchaseId: string | null | undefined): boolean {
-  return Boolean(purchaseId && test1InrReservationIds.has(purchaseId));
-}
 
 const DEFAULT_PUBLIC_SUPABASE_URL = 'https://blbaolnlzohguwqiyflg.supabase.co';
 const DEFAULT_PUBLIC_SUPABASE_ANON_KEY =
@@ -231,7 +219,6 @@ function isStep1RateLimited(ip: string): boolean {
 
 const ALLOWED_STEP1_PLANS = new Set<Step1AllowedPlan>([
   'EDUCATIONAL',
-  'TEST_1_INR',
   'STANDARD_MONTHLY',
   'STANDARD_YEARLY',
   'STANDARD_LIFETIME',
@@ -243,7 +230,6 @@ const ALLOWED_STEP1_PLANS = new Set<Step1AllowedPlan>([
 type DbReservationPlan = Exclude<Step1AllowedPlan, 'EDUCATIONAL'>;
 
 const EXPECTED_AMOUNT_PAISE_BY_PLAN: Readonly<Record<DbReservationPlan, number>> = Object.freeze({
-  TEST_1_INR: 100,
   STANDARD_MONTHLY: 49900,
   STANDARD_YEARLY: 499900,
   STANDARD_LIFETIME: 2499900,
@@ -442,23 +428,7 @@ export async function processStep1CustomerDetails(
       };
     };
 
-    let result = await runStep1Rpc(dbPlan);
-    let usedTest1Fallback = false;
-
-    // If the remote DB hasn't run 20261207_final_license_architecture.sql yet, TEST_1_INR
-    // raises 22023/23514 on the older plan check; store under STANDARD_MONTHLY and track 100 paise in-memory.
-    if (
-      normalizedPlan === 'TEST_1_INR' &&
-      result.error &&
-      (result.error.code === '22023' ||
-        result.error.code === '23514' ||
-        (result.error.message || '').toLowerCase().includes('invalid license plan'))
-    ) {
-      result = await runStep1Rpc('STANDARD_MONTHLY');
-      usedTest1Fallback = !result.error;
-    }
-
-    const { error: rpcError, row } = result;
+    const { error: rpcError, row } = await runStep1Rpc(dbPlan);
 
     if (rpcError || !row || !row.purchase_id) {
       console.error(
@@ -474,15 +444,7 @@ export async function processStep1CustomerDetails(
       throw new Error('Unable to save reservation details right now. Please try again.');
     }
 
-    if (normalizedPlan === 'TEST_1_INR') {
-      markTest1InrReservation(row.purchase_id);
-    }
-
-    if (
-      serviceClient &&
-      !usedTest1Fallback &&
-      row.expected_amount_paise !== expectedAmountPaise
-    ) {
+    if (serviceClient && row.expected_amount_paise !== expectedAmountPaise) {
       try {
         await serviceClient
           .from('license_reservation')
@@ -495,7 +457,7 @@ export async function processStep1CustomerDetails(
 
     const alreadyExists = Boolean(row.already_exists);
     const returnedPlan =
-      normalizedPlan === 'EDUCATIONAL' || normalizedPlan === 'TEST_1_INR'
+      normalizedPlan === 'EDUCATIONAL'
         ? normalizedPlan
         : normalizePlanInput(row.plan) || normalizedPlan;
 
@@ -506,9 +468,7 @@ export async function processStep1CustomerDetails(
       plan: returnedPlan,
       status: row.status || 'reserved',
       expectedAmountPaise:
-        normalizedPlan === 'TEST_1_INR'
-          ? 100
-          : typeof row.expected_amount_paise === 'number'
+        typeof row.expected_amount_paise === 'number'
           ? row.expected_amount_paise
           : expectedAmountPaise,
       alreadyExists,

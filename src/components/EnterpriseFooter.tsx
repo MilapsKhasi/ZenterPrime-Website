@@ -88,14 +88,16 @@ export const EnterpriseFooter: React.FC<EnterpriseFooterProps> = ({
                   Activate License
                 </button>
               </li>
-              <li>
-                <button 
-                  onClick={() => onNavigate('renew')}
-                  className="hover:text-[#4338ca] transition-colors cursor-pointer text-left"
-                >
-                  Renew Support Subscription
-                </button>
-              </li>
+              {isReleased && (
+                <li>
+                  <button 
+                    onClick={() => onNavigate('renew')}
+                    className="hover:text-[#4338ca] transition-colors cursor-pointer text-left"
+                  >
+                    Renew Support Subscription
+                  </button>
+                </li>
+              )}
               <li>
                 <button 
                   onClick={() => onScrollTo('backup-restore')}

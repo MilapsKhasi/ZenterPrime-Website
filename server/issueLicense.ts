@@ -155,7 +155,7 @@ export function getSupabaseServiceClient(): SupabaseClient | null {
  * Generates a 16-char activation token formatted as ZP74-<S|P><M|Y|L>-XXXX-XXXX-XXXX-XXXX
  * along with its SHA-256 hex hash and masked hint. The raw key is never persisted in DB.
  */
-function generateLicenseKeyMaterials(planCode: string): {
+export function generateLicenseKeyMaterials(planCode: string): {
   rawKey: string;
   keyHash: string;
   keyHint: string;
@@ -210,6 +210,122 @@ function mapIssuedLicenseRow(
   };
 }
 
+function deriveTierAndPeriodFromPlan(planCode: string): {
+  tier: 'standard' | 'professional';
+  period: 'monthly' | 'yearly' | 'lifetime';
+  edition: string;
+} {
+  const upper = (planCode || '').trim().toUpperCase();
+  const tier: 'standard' | 'professional' = upper.startsWith('PROFESSIONAL_')
+    ? 'professional'
+    : 'standard';
+  const period: 'monthly' | 'yearly' | 'lifetime' = upper.endsWith('_LIFETIME')
+    ? 'lifetime'
+    : upper.endsWith('_YEARLY')
+    ? 'yearly'
+    : 'monthly';
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  return { tier, period, edition: `${cap(tier)} ${cap(period)}` };
+}
+
+export async function upsertLiveLicensePayment(
+  serviceClient: SupabaseClient,
+  params: {
+    licenseId: string | null;
+    reservationId: string | null;
+    email: string;
+    businessName: string;
+    plan: 'standard' | 'professional';
+    billingPeriod: 'monthly' | 'yearly' | 'lifetime';
+    amountInr: number;
+    amountPaise: number;
+    currency: string;
+    paymentStatus: 'paid' | 'failed';
+    orderId: string;
+    paymentId: string | null;
+    signature?: string | null;
+    zPinHash: string;
+    provider: string;
+    idempotencyKey: string;
+    failureReason?: string | null;
+    payload?: Record<string, unknown>;
+  }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  let existingId: string | null = null;
+
+  if (params.paymentId) {
+    const { data: byPay } = await serviceClient
+      .from('license_payments')
+      .select('id, payment_status')
+      .eq('payment_id', params.paymentId)
+      .maybeSingle<{ id: string; payment_status: string }>();
+    if (byPay?.id) {
+      if (params.paymentStatus === 'failed' && (byPay.payment_status === 'paid' || byPay.payment_status === 'succeeded')) {
+        return;
+      }
+      existingId = byPay.id;
+    }
+  }
+
+  const rowPayload = {
+    order_ref: params.orderId || params.paymentId || params.idempotencyKey,
+    idempotency_key: params.idempotencyKey,
+    provider: params.provider || 'razorpay',
+    provider_order_id: params.orderId || null,
+    provider_payment_id: params.paymentId || null,
+    razorpay_order_id: params.orderId || null,
+    payment_id: params.paymentId || null,
+    razorpay_signature: params.signature || null,
+    customer_email: params.email.trim().toLowerCase(),
+    business_name: params.businessName || 'Customer',
+    plan: params.plan,
+    billing_period: params.billingPeriod,
+    amount_paid: Math.max(0, Math.round(params.amountInr)),
+    amount_paise: Math.max(0, Math.round(params.amountPaise)),
+    currency: (params.currency || 'INR').toUpperCase(),
+    payment_status: params.paymentStatus,
+    z_pin_hash: params.zPinHash || 'reserved_pin',
+    license_id: params.licenseId,
+    reservation_id: params.reservationId,
+    failure_reason: params.failureReason ? params.failureReason.slice(0, 500) : null,
+    provider_payload: {
+      ...(params.payload || {}),
+      razorpay_order_id: params.orderId || null,
+      razorpay_payment_id: params.paymentId || null,
+      ...(params.signature ? { razorpay_signature: params.signature } : {}),
+    },
+    verified_at: params.paymentStatus === 'paid' ? nowIso : null,
+  };
+
+  if (existingId) {
+    const { error: updErr } = await serviceClient
+      .from('license_payments')
+      .update(rowPayload)
+      .eq('id', existingId);
+    if (updErr) {
+      throw new Error(`Failed to update license_payments: ${updErr.message}`);
+    }
+  } else {
+    const { error: insErr } = await serviceClient.from('license_payments').insert(rowPayload);
+    if (insErr?.code === '23505') {
+      const retryPayload = {
+        ...rowPayload,
+        order_ref: `${rowPayload.order_ref}_${crypto.randomBytes(2).toString('hex')}`,
+        idempotency_key: `${rowPayload.idempotency_key}_${crypto.randomBytes(2).toString('hex')}`,
+      };
+      const { error: retryErr } = await serviceClient
+        .from('license_payments')
+        .insert(retryPayload);
+      if (retryErr) {
+        throw new Error(`Failed to insert into license_payments: ${retryErr.message}`);
+      }
+    } else if (insErr) {
+      throw new Error(`Failed to insert into license_payments: ${insErr.message}`);
+    }
+  }
+}
+
 export async function recordFailedPaymentAttempt(params: {
   orderId: string;
   paymentId?: string | null;
@@ -221,6 +337,59 @@ export async function recordFailedPaymentAttempt(params: {
   if (!serviceClient || !params.orderId) return;
 
   try {
+    const { data: resRow } = await serviceClient
+      .from('license_reservation')
+      .select('id, email, business_name, plan, pin_hash, status, expected_amount_paise, currency, converted_license_id')
+      .eq('razorpay_order_id', params.orderId)
+      .maybeSingle<
+        ReservationRow & {
+          pin_hash: string;
+        }
+      >();
+
+    if (resRow && resRow.status !== 'paid' && resRow.status !== 'converted' && !resRow.converted_license_id) {
+      const { tier, period } = deriveTierAndPeriodFromPlan(resRow.plan);
+      const amountPaise = Number(resRow.expected_amount_paise || 0);
+      await upsertLiveLicensePayment(serviceClient, {
+        licenseId: null,
+        reservationId: resRow.id,
+        email: resRow.email,
+        businessName: resRow.business_name,
+        plan: tier,
+        billingPeriod: period,
+        amountInr: Math.round(amountPaise / 100),
+        amountPaise,
+        currency: resRow.currency || 'INR',
+        paymentStatus: 'failed',
+        orderId: params.orderId,
+        paymentId: params.paymentId || null,
+        signature: params.signature || null,
+        zPinHash: resRow.pin_hash,
+        provider: 'razorpay',
+        idempotencyKey: `fail_${params.orderId}_${params.paymentId || Date.now()}`,
+        failureReason: params.reason,
+        payload: params.metadata || {},
+      });
+
+      // Keep user's reservation in 'reserved' state so they can log in later to complete payment
+      await serviceClient
+        .from('license_reservation')
+        .update({ status: 'reserved' })
+        .eq('id', resRow.id)
+        .in('status', ['pending_payment', 'failed']);
+
+      await serviceClient.from('license_events').insert({
+        reservation_id: resRow.id,
+        actor_email: resRow.email.toLowerCase(),
+        razorpay_order_id: params.orderId,
+        payment_id: params.paymentId || null,
+        event_type: 'payment_failed',
+        event_details: { reason: params.reason.slice(0, 500), ...(params.metadata || {}) },
+      });
+      return;
+    }
+
+    // Fallback to RPC if reservation wasn't fetched
     const rpcRes = await serviceClient.rpc('zp_record_failed_payment', {
       p_razorpay_order_id: params.orderId,
       p_payment_id: params.paymentId || null,
@@ -237,13 +406,6 @@ export async function recordFailedPaymentAttempt(params: {
         p_metadata: params.metadata || {},
       });
     }
-
-    // Ensure reservation stays in 'reserved' state so user can log in to complete payment
-    await serviceClient
-      .from('license_reservation')
-      .update({ status: 'reserved' })
-      .eq('razorpay_order_id', params.orderId)
-      .in('status', ['pending_payment', 'failed']);
   } catch (err) {
     console.error('Failed to log failed payment attempt:', err);
   }
@@ -271,79 +433,353 @@ export async function issueLicenseAtomicAndEmail(params: {
 
   const keyMaterials = generateLicenseKeyMaterials(params.planCode);
 
-  let { data, error } = await serviceClient.rpc('zp_issue_license_atomic', {
-    p_razorpay_order_id: params.orderId,
-    p_payment_id: params.paymentId,
-    p_amount_paise: params.amountPaise,
-    p_currency: params.currency,
-    p_license_key_hash: keyMaterials.keyHash,
-    p_license_key_hint: keyMaterials.keyHint,
-    p_gateway: params.gateway,
-    p_coupon_code: params.couponCode || null,
-    p_payment_metadata: params.paymentMetadata || {},
-    p_razorpay_signature: params.signature || null,
+  // Idempotent guard if a license already exists for this payment_id
+  const { data: existingByPayment } = await serviceClient
+    .from('licenses')
+    .select(
+      'id, reservation_id, owner_email, business_name, plan, billing_period, edition, status, payment_status, amount_paid, amount_paise, license_key_hint, created_at, expires_at, payment_id, razorpay_order_id'
+    )
+    .eq('payment_id', params.paymentId)
+    .maybeSingle<{
+      id: string;
+      reservation_id: string | null;
+      owner_email: string;
+      business_name: string | null;
+      plan: 'standard' | 'professional';
+      billing_period: 'monthly' | 'yearly' | 'lifetime';
+      edition: string;
+      status: string;
+      payment_status: string;
+      amount_paid: number;
+      amount_paise: number | null;
+      license_key_hint: string | null;
+      created_at: string | null;
+      expires_at: string | null;
+      payment_id: string | null;
+      razorpay_order_id: string | null;
+    }>();
+
+  if (existingByPayment) {
+    return mapIssuedLicenseRow(
+      {
+        license_id: existingByPayment.id,
+        reservation_id: existingByPayment.reservation_id,
+        owner_email: existingByPayment.owner_email,
+        business_name: existingByPayment.business_name,
+        plan: existingByPayment.plan,
+        billing_period: existingByPayment.billing_period,
+        edition: existingByPayment.edition,
+        status: existingByPayment.status,
+        payment_status: existingByPayment.payment_status,
+        amount_paid: existingByPayment.amount_paid,
+        amount_paise: existingByPayment.amount_paise ?? existingByPayment.amount_paid * 100,
+        license_key_hint: existingByPayment.license_key_hint,
+        created_at: existingByPayment.created_at,
+        expires_at: existingByPayment.expires_at,
+        payment_id: existingByPayment.payment_id,
+        razorpay_order_id: existingByPayment.razorpay_order_id,
+        already_issued: true,
+      },
+      undefined,
+      false
+    );
+  }
+
+  const { data: resRow, error: resLookupErr } = await serviceClient
+    .from('license_reservation')
+    .select('id, email, business_name, plan, status, pin_hash, razorpay_order_id, expected_amount_paise, currency, converted_license_id')
+    .eq('razorpay_order_id', params.orderId)
+    .maybeSingle<ReservationRow & { pin_hash: string }>();
+
+  if (resLookupErr || !resRow) {
+    throw new Error(resLookupErr?.message || `No matching reservation found for order ${params.orderId}.`);
+  }
+
+  // Idempotent guard if reservation was already converted
+  if (resRow.converted_license_id) {
+    const { data: existingLic } = await serviceClient
+      .from('licenses')
+      .select(
+        'id, reservation_id, owner_email, business_name, plan, billing_period, edition, status, payment_status, amount_paid, amount_paise, license_key_hint, created_at, expires_at, payment_id, razorpay_order_id'
+      )
+      .eq('id', resRow.converted_license_id)
+      .maybeSingle<{
+        id: string;
+        reservation_id: string | null;
+        owner_email: string;
+        business_name: string | null;
+        plan: 'standard' | 'professional';
+        billing_period: 'monthly' | 'yearly' | 'lifetime';
+        edition: string;
+        status: string;
+        payment_status: string;
+        amount_paid: number;
+        amount_paise: number | null;
+        license_key_hint: string | null;
+        created_at: string | null;
+        expires_at: string | null;
+        payment_id: string | null;
+        razorpay_order_id: string | null;
+      }>();
+
+    if (existingLic) {
+      return mapIssuedLicenseRow(
+        {
+          license_id: existingLic.id,
+          reservation_id: existingLic.reservation_id,
+          owner_email: existingLic.owner_email,
+          business_name: existingLic.business_name,
+          plan: existingLic.plan,
+          billing_period: existingLic.billing_period,
+          edition: existingLic.edition,
+          status: existingLic.status,
+          payment_status: existingLic.payment_status,
+          amount_paid: existingLic.amount_paid,
+          amount_paise: existingLic.amount_paise ?? existingLic.amount_paid * 100,
+          license_key_hint: existingLic.license_key_hint,
+          created_at: existingLic.created_at,
+          expires_at: existingLic.expires_at,
+          payment_id: existingLic.payment_id,
+          razorpay_order_id: existingLic.razorpay_order_id,
+          already_issued: true,
+        },
+        undefined,
+        false
+      );
+    }
+  }
+
+  const { tier, period, edition } = deriveTierAndPeriodFromPlan(resRow.plan);
+  const nowDate = new Date();
+  const nowIso = nowDate.toISOString();
+  let expiresAtIso: string | null = null;
+  if (period === 'yearly') {
+    const exp = new Date(nowDate);
+    exp.setFullYear(exp.getFullYear() + 1);
+    expiresAtIso = exp.toISOString();
+  } else if (period === 'monthly') {
+    const exp = new Date(nowDate);
+    exp.setMonth(exp.getMonth() + 1);
+    expiresAtIso = exp.toISOString();
+  }
+  const amountInr = Math.round(params.amountPaise / 100);
+
+  // 1. Insert license into public.licenses (raw license key is NEVER stored; SHA-256 hash only)
+  const { data: insertedLic, error: licInsertErr } = await serviceClient
+    .from('licenses')
+    .insert({
+      user_id: null,
+      owner_user_id: null,
+      owner_email: resRow.email.trim().toLowerCase(),
+      business_name: resRow.business_name,
+      license_key: null,
+      license_key_hash: keyMaterials.keyHash,
+      license_key_hint: keyMaterials.keyHint,
+      idempotency_key: params.paymentId,
+      edition,
+      plan: tier,
+      billing_period: period,
+      license_status: 'pending_activation',
+      status: 'pending_activation',
+      amount_paid: amountInr,
+      amount_paise: params.amountPaise,
+      activated_at: null,
+      expires_at: expiresAtIso,
+      payment_id: params.paymentId,
+      payment_reference: params.paymentId,
+      razorpay_order_id: params.orderId,
+      reservation_id: resRow.id,
+      payment_status: 'paid',
+      z_pin_hash: resRow.pin_hash,
+      metadata: {
+        ...(params.paymentMetadata || {}),
+        gateway: params.gateway,
+        razorpay_order_id: params.orderId,
+        payment_id: params.paymentId,
+        reservation_id: resRow.id,
+      },
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .select(
+      'id, reservation_id, owner_email, business_name, plan, billing_period, edition, status, payment_status, amount_paid, amount_paise, license_key_hint, created_at, expires_at, payment_id, razorpay_order_id'
+    )
+    .single<{
+      id: string;
+      reservation_id: string | null;
+      owner_email: string;
+      business_name: string | null;
+      plan: 'standard' | 'professional';
+      billing_period: 'monthly' | 'yearly' | 'lifetime';
+      edition: string;
+      status: string;
+      payment_status: string;
+      amount_paid: number;
+      amount_paise: number | null;
+      license_key_hint: string | null;
+      created_at: string | null;
+      expires_at: string | null;
+      payment_id: string | null;
+      razorpay_order_id: string | null;
+    }>();
+
+  if (licInsertErr?.code === '23505') {
+    const { data: racedLic } = await serviceClient
+      .from('licenses')
+      .select(
+        'id, reservation_id, owner_email, business_name, plan, billing_period, edition, status, payment_status, amount_paid, amount_paise, license_key_hint, created_at, expires_at, payment_id, razorpay_order_id'
+      )
+      .eq('payment_id', params.paymentId)
+      .maybeSingle<{
+        id: string;
+        reservation_id: string | null;
+        owner_email: string;
+        business_name: string | null;
+        plan: 'standard' | 'professional';
+        billing_period: 'monthly' | 'yearly' | 'lifetime';
+        edition: string;
+        status: string;
+        payment_status: string;
+        amount_paid: number;
+        amount_paise: number | null;
+        license_key_hint: string | null;
+        created_at: string | null;
+        expires_at: string | null;
+        payment_id: string | null;
+        razorpay_order_id: string | null;
+      }>();
+
+    if (racedLic) {
+      return mapIssuedLicenseRow(
+        {
+          license_id: racedLic.id,
+          reservation_id: racedLic.reservation_id,
+          owner_email: racedLic.owner_email,
+          business_name: racedLic.business_name,
+          plan: racedLic.plan,
+          billing_period: racedLic.billing_period,
+          edition: racedLic.edition,
+          status: racedLic.status,
+          payment_status: racedLic.payment_status,
+          amount_paid: racedLic.amount_paid,
+          amount_paise: racedLic.amount_paise ?? racedLic.amount_paid * 100,
+          license_key_hint: racedLic.license_key_hint,
+          created_at: racedLic.created_at,
+          expires_at: racedLic.expires_at,
+          payment_id: racedLic.payment_id,
+          razorpay_order_id: racedLic.razorpay_order_id,
+          already_issued: true,
+        },
+        undefined,
+        false
+      );
+    }
+  }
+
+  if (licInsertErr || !insertedLic) {
+    throw new Error(licInsertErr?.message || 'Failed to insert license row into public.licenses.');
+  }
+
+  // 2. Record paid payment row in public.license_payments with razorpay_signature
+  await upsertLiveLicensePayment(serviceClient, {
+    licenseId: insertedLic.id,
+    reservationId: resRow.id,
+    email: resRow.email,
+    businessName: resRow.business_name,
+    plan: tier,
+    billingPeriod: period,
+    amountInr,
+    amountPaise: params.amountPaise,
+    currency: params.currency,
+    paymentStatus: 'paid',
+    orderId: params.orderId,
+    paymentId: params.paymentId,
+    signature: params.signature || null,
+    zPinHash: resRow.pin_hash,
+    provider: params.gateway,
+    idempotencyKey: `rzp_${params.orderId}_${params.paymentId}`,
+    payload: params.paymentMetadata || {},
   });
 
-  if (error && (error.code === 'PGRST202' || error.code === '42883')) {
-    const legacyRes = await serviceClient.rpc('zp_issue_license_atomic', {
-      p_razorpay_order_id: params.orderId,
-      p_payment_id: params.paymentId,
-      p_amount_paise: params.amountPaise,
-      p_currency: params.currency,
-      p_license_key_hash: keyMaterials.keyHash,
-      p_license_key_hint: keyMaterials.keyHint,
-      p_gateway: params.gateway,
-      p_coupon_code: params.couponCode || null,
-      p_payment_metadata: params.paymentMetadata || {},
-    });
-    data = legacyRes.data;
-    error = legacyRes.error;
+  // 3. Mark license_reservation as 'paid' and link converted_license_id
+  const { error: resUpdErr } = await serviceClient
+    .from('license_reservation')
+    .update({
+      status: 'paid',
+      converted_license_id: insertedLic.id,
+      converted_at: nowIso,
+      updated_at: nowIso,
+    })
+    .eq('id', resRow.id);
+
+  if (resUpdErr) {
+    console.error('Failed to update license_reservation to paid:', resUpdErr.message);
   }
 
-  if (error) {
-    throw new Error(error.message || 'Database transaction failed while issuing license.');
-  }
+  // 4. Append payment_verified + license_issued events
+  await serviceClient.from('license_events').insert([
+    {
+      license_id: insertedLic.id,
+      reservation_id: resRow.id,
+      actor_email: resRow.email.toLowerCase(),
+      razorpay_order_id: params.orderId,
+      payment_id: params.paymentId,
+      event_type: 'payment_verified',
+      event_details: {
+        amount_paise: params.amountPaise,
+        currency: params.currency,
+        gateway: params.gateway,
+      },
+    },
+    {
+      license_id: insertedLic.id,
+      reservation_id: resRow.id,
+      actor_email: resRow.email.toLowerCase(),
+      razorpay_order_id: params.orderId,
+      payment_id: params.paymentId,
+      event_type: 'license_issued',
+      event_details: {
+        plan: tier,
+        billing_period: period,
+        expires_at: expiresAtIso,
+        key_hint: keyMaterials.keyHint,
+      },
+    },
+  ]);
 
-  const row = (Array.isArray(data) ? data[0] : data) as AtomicIssuedLicenseRow | undefined;
-  if (!row || !row.license_id) {
-    throw new Error('License issuance returned an empty record.');
-  }
-
-  // Ensure license_payments has payment_status='paid' and razorpay_signature, and reservation is 'paid'
-  try {
-    await serviceClient
-      .from('license_payments')
-      .update({
-        payment_status: 'paid',
-        ...(params.signature ? { razorpay_signature: params.signature } : {}),
-      })
-      .eq('payment_id', params.paymentId);
-
-    if (row.reservation_id) {
-      await serviceClient
-        .from('license_reservation')
-        .update({ status: 'paid' })
-        .eq('id', row.reservation_id);
-    }
-  } catch (syncErr) {
-    console.warn('Non-fatal payment/reservation status sync warning:', syncErr);
-  }
+  const row: AtomicIssuedLicenseRow = {
+    license_id: insertedLic.id,
+    reservation_id: insertedLic.reservation_id,
+    owner_email: insertedLic.owner_email,
+    business_name: insertedLic.business_name,
+    plan: insertedLic.plan,
+    billing_period: insertedLic.billing_period,
+    edition: insertedLic.edition,
+    status: insertedLic.status,
+    payment_status: insertedLic.payment_status,
+    amount_paid: insertedLic.amount_paid,
+    amount_paise: insertedLic.amount_paise ?? params.amountPaise,
+    license_key_hint: insertedLic.license_key_hint,
+    created_at: insertedLic.created_at,
+    expires_at: insertedLic.expires_at,
+    payment_id: insertedLic.payment_id,
+    razorpay_order_id: insertedLic.razorpay_order_id,
+    already_issued: false,
+  };
 
   let emailSent = false;
-  if (!row.already_issued) {
-    const emailResult = await sendLicenseIssuedEmail({
-      toEmail: row.owner_email,
-      businessName: row.business_name || '',
-      planName: row.edition,
-      billingDuration: row.billing_period,
-      activationKey: keyMaterials.rawKey,
-      expiresAt: row.expires_at,
-      paymentId: params.paymentId,
-    });
-    emailSent = emailResult.sent;
-    if (!emailResult.sent) {
-      console.warn('Resend email delivery warning:', emailResult.error);
-    }
+  const emailResult = await sendLicenseIssuedEmail({
+    toEmail: row.owner_email,
+    businessName: row.business_name || '',
+    planName: row.edition,
+    billingDuration: row.billing_period,
+    activationKey: keyMaterials.rawKey,
+    expiresAt: row.expires_at,
+    paymentId: params.paymentId,
+  });
+  emailSent = emailResult.sent;
+  if (!emailResult.sent) {
+    console.warn('Resend email delivery warning:', emailResult.error);
   }
 
   return mapIssuedLicenseRow(row, keyMaterials.rawKey, emailSent);

@@ -17,7 +17,9 @@ import {
   EyeOff,
   Clock,
   AlertCircle,
-  CreditCard
+  CreditCard,
+  Bell,
+  FileText
 } from 'lucide-react';
 import { PlanDetails } from './PricingSection';
 import {
@@ -45,6 +47,7 @@ import {
   recordRazorpayPaymentFailure,
   verifyRazorpayPayment,
 } from '../lib/razorpayClient';
+import { setLaunchReminderEnabled } from '../lib/launchReminder';
 import confetti from 'canvas-confetti';
 
 export type ModalType = 
@@ -99,7 +102,7 @@ export const Modals: React.FC<ModalsProps> = ({
   const [downloadTriggered, setDownloadTriggered] = useState(false);
 
   // Checkout multi-step states
-  const [checkoutStep, setCheckoutStep] = useState<'account' | 'payment' | 'processing' | 'failed' | 'success'>('account');
+  const [checkoutStep, setCheckoutStep] = useState<'account' | 'payment' | 'reminder-saved' | 'processing' | 'failed' | 'success'>('account');
   const [accountEmail, setAccountEmail] = useState('');
   const [accountBusiness, setAccountBusiness] = useState('');
   const [accountPin, setAccountPin] = useState('');
@@ -112,6 +115,7 @@ export const Modals: React.FC<ModalsProps> = ({
   const [savedPurchase, setSavedPurchase] = useState<Step1PurchaseRecord | null>(null);
   const [issuedLicense, setIssuedLicense] = useState<IssuedLicenseDelivery | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [downloadedTxt, setDownloadedTxt] = useState(false);
   const idempotencyKeyRef = useRef<string>('');
   const zPinRef = useRef<string>('');
 
@@ -131,6 +135,8 @@ export const Modals: React.FC<ModalsProps> = ({
     }
   };
 
+  const canPayNow = isReleased;
+
   useEffect(() => {
     if (activeModal === 'checkout') {
       setDownloadTriggered(false);
@@ -141,8 +147,11 @@ export const Modals: React.FC<ModalsProps> = ({
       setPaymentError('');
       setIssuedLicense(null);
       setCopiedKey(false);
+      setDownloadedTxt(false);
       regenerateIdempotencyKey();
-      void loadRazorpayCheckoutScript();
+      if (canPayNow) {
+        void loadRazorpayCheckoutScript();
+      }
 
       if (initialReservation) {
         setAccountEmail(initialReservation.email);
@@ -169,7 +178,13 @@ export const Modals: React.FC<ModalsProps> = ({
     } else {
       zPinRef.current = '';
     }
-  }, [activeModal, selectedPlan.id, initialReservation]);
+  }, [activeModal, selectedPlan.id, initialReservation, canPayNow]);
+
+  useEffect(() => {
+    if (activeModal === 'checkout' && canPayNow) {
+      void loadRazorpayCheckoutScript();
+    }
+  }, [activeModal, canPayNow]);
 
   const activeCoupon = resolveVerifiedCoupon(verifiedCoupon);
   const couponTheme = activeCoupon ? getCouponThemeByCode(activeCoupon.code) : null;
@@ -183,6 +198,68 @@ export const Modals: React.FC<ModalsProps> = ({
     navigator.clipboard.writeText(key);
     setCopiedKey(true);
     setTimeout(() => setCopiedKey(false), 2000);
+  };
+
+  const handleDownloadLicenseTxt = (license: IssuedLicenseDelivery) => {
+    if (!license.activationKey) return;
+    const issuedDate = license.purchasedAt
+      ? new Date(license.purchasedAt).toLocaleString('en-IN', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      : new Date().toLocaleString('en-IN', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+
+    const lines = [
+      '====================================================================',
+      `ZenterPrime ${latestRelease.displayVersion} — Official License Certificate`,
+      '====================================================================',
+      '',
+      `License Activation Key : ${license.activationKey}`,
+      `Plan Name              : ${license.planName}`,
+      `Billing Duration       : ${license.billingDuration}`,
+      `Amount Paid            : ₹${license.amountInr}`,
+      `Validity               : ${formatExpiryDisplay(license)}`,
+      '',
+      'Account Details',
+      '--------------------------------------------------------------------',
+      `Business Name          : ${license.businessName}`,
+      `Licensed Email         : ${license.email}`,
+      `License ID             : ${license.licenseId}`,
+      `Payment Reference      : ${license.paymentReference || 'Confirmed'}`,
+      `Issued On              : ${issuedDate}`,
+      '',
+      'IMPORTANT SECURITY NOTICE',
+      '--------------------------------------------------------------------',
+      'Please keep this file and your activation key in a safe place.',
+      'For your security, our server stores only a cryptographic SHA-256',
+      'hash of this key. This full license key will NOT be shown again',
+      'once you close the confirmation screen.',
+      '',
+      'Activation Instructions',
+      '--------------------------------------------------------------------',
+      '1. Open ZenterPrime (or go to Account Login -> Enter License Key).',
+      `2. Enter your registered email (${license.email}) and the`,
+      '   License Activation Key above to activate your plan.',
+      '====================================================================',
+      '',
+    ];
+
+    const blob = new Blob([lines.join('\r\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safePrefix = (license.licenseId || 'ZenterPrime').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12);
+    link.href = url;
+    link.download = `ZenterPrime-License-${safePrefix}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+    setDownloadedTxt(true);
+    setTimeout(() => setDownloadedTxt(false), 2500);
   };
 
   const handleDownloadExe = () => {
@@ -263,7 +340,20 @@ export const Modals: React.FC<ModalsProps> = ({
     }
   };
 
+  const handleRemindMeOnLaunchDay = () => {
+    const targetEmail = (savedPurchase?.email || accountEmail).trim().toLowerCase();
+    const targetPurchaseId = savedPurchase?.purchaseId || '';
+    setLaunchReminderEnabled(targetPurchaseId, true, targetEmail);
+    zPinRef.current = '';
+    setPaymentError('');
+    setCheckoutStep('reminder-saved');
+  };
+
   const handleLaunchRazorpayCheckout = async () => {
+    if (!canPayNow) {
+      handleRemindMeOnLaunchDay();
+      return;
+    }
     if (isInitiatingPayment) return;
 
     const targetEmail = (savedPurchase?.email || accountEmail).trim().toLowerCase();
@@ -613,8 +703,8 @@ export const Modals: React.FC<ModalsProps> = ({
                             {selectedPlan.formattedPrice}
                           </span>
                           <span className="text-[11px] text-slate-500 block">
-                            {selectedPlan.id === 'educational' || selectedPlan.id === 'test-1-inr'
-                              ? 'verification check'
+                            {selectedPlan.id === 'educational'
+                              ? 'free edition'
                               : selectedPlan.isLifetime
                               ? 'one-time'
                               : selectedPlan.isYearly
@@ -713,7 +803,7 @@ export const Modals: React.FC<ModalsProps> = ({
                         checkoutStep === 'payment' ? 'text-[#4338ca] font-semibold' : 'text-slate-400'
                       }
                     >
-                      2. Razorpay Payment
+                      {canPayNow ? '2. Razorpay Payment' : '2. Reservation'}
                     </span>
                   </div>
                 )}
@@ -723,25 +813,44 @@ export const Modals: React.FC<ModalsProps> = ({
                   {checkoutStep === 'payment' ? (
                     <>
                       <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
-                        {couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
+                        {!canPayNow
+                          ? 'License Reserved'
+                          : couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
                           ? 'Confirm Coupon Activation'
                           : 'Complete Payment'}
                       </h3>
                       <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                        {couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
+                        {!canPayNow
+                          ? `Your license reservation for ${selectedPlan.name} is saved. Payments open on 31 December 2026 at 00:00 IST.`
+                          : couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
                           ? 'Your reservation is saved. Confirm below to activate your eligible first period.'
                           : `Your reservation is saved. Click Pay below to open the Razorpay gateway for ${selectedPlan.name}.`}
+                      </p>
+                    </>
+                  ) : checkoutStep === 'reminder-saved' ? (
+                    <>
+                      <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
+                        Launch Reminder Set
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Your reservation is confirmed and we&apos;ll remind you when ZenterPrime launches on 31 December 2026 at 00:00 IST.
                       </p>
                     </>
                   ) : (
                     <>
                       <h3 className="text-2xl font-normal text-slate-900 tracking-tight">
-                        {checkoutStep === 'success' ? 'License Issued' : 'Activate License'}
+                        {checkoutStep === 'success'
+                          ? 'License Issued'
+                          : canPayNow
+                          ? 'Activate License'
+                          : 'Reserve License'}
                       </h3>
                       <p className="text-xs text-slate-500 mt-1">
                         {checkoutStep === 'success'
                           ? 'Your order is confirmed and your account license activation key is ready.'
-                          : 'Enter your account details and Security Z-PIN to continue to payment.'}
+                          : canPayNow
+                          ? 'Enter your account details and Security Z-PIN to continue to payment.'
+                          : 'Enter your account details and Security Z-PIN to reserve your license before launch.'}
                       </p>
                     </>
                   )}
@@ -867,7 +976,9 @@ export const Modals: React.FC<ModalsProps> = ({
                         ) : (
                           <>
                             <span>
-                              {couponBenefit?.isEligible
+                              {!canPayNow
+                                ? `Reserve ${selectedPlan.name}`
+                                : couponBenefit?.isEligible
                                 ? `Continue · ${couponBenefit.headline} (${couponBenefit.dueNowFormatted})`
                                 : `Review & Pay ${selectedPlan.formattedPrice}`}
                             </span>
@@ -913,8 +1024,8 @@ export const Modals: React.FC<ModalsProps> = ({
                             <>
                               {selectedPlan.formattedPrice}{' '}
                               <span className="text-slate-500 font-normal">
-                                ({selectedPlan.id === 'educational' || selectedPlan.id === 'test-1-inr'
-                                  ? 'Verification Check'
+                                ({selectedPlan.id === 'educational'
+                                  ? 'Free Edition'
                                   : selectedPlan.isLifetime
                                   ? 'One-time'
                                   : selectedPlan.isYearly
@@ -926,10 +1037,21 @@ export const Modals: React.FC<ModalsProps> = ({
                         </span>
                       </div>
                       <div className="py-3 flex items-center justify-between gap-4">
-                        <span className="text-slate-500 shrink-0">Payment Gateway</span>
+                        <span className="text-slate-500 shrink-0">
+                          {canPayNow ? 'Payment Gateway' : 'Launch Availability'}
+                        </span>
                         <span className="font-medium text-slate-800 text-right inline-flex items-center gap-1.5">
-                          <CreditCard className="w-3.5 h-3.5 text-[#4338ca] shrink-0" aria-hidden="true" />
-                          <span>Razorpay (UPI, Cards, NetBanking)</span>
+                          {canPayNow ? (
+                            <>
+                              <CreditCard className="w-3.5 h-3.5 text-[#4338ca] shrink-0" aria-hidden="true" />
+                              <span>Razorpay (UPI, Cards, NetBanking)</span>
+                            </>
+                          ) : (
+                            <>
+                              <Clock className="w-3.5 h-3.5 text-[#4338ca] shrink-0" aria-hidden="true" />
+                              <span>31 Dec 2026, 00:00 IST</span>
+                            </>
+                          )}
                         </span>
                       </div>
                       {savedPurchase?.purchaseId && (
@@ -942,17 +1064,23 @@ export const Modals: React.FC<ModalsProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between gap-3 px-0.5 text-[11px] text-slate-500">
-                      <span>Instant license key issuance after payment confirmation.</span>
-                      <a
-                        href="https://razorpay.com"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-slate-600 hover:text-[#4338ca] underline underline-offset-2 shrink-0"
-                      >
-                        Secured by Razorpay
-                      </a>
-                    </div>
+                    {canPayNow ? (
+                      <div className="flex items-center justify-between gap-3 px-0.5 text-[11px] text-slate-500">
+                        <span>Instant license key issuance after payment confirmation.</span>
+                        <a
+                          href="https://razorpay.com"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-slate-600 hover:text-[#4338ca] underline underline-offset-2 shrink-0"
+                        >
+                          Secured by Razorpay
+                        </a>
+                      </div>
+                    ) : (
+                      <div className="px-0.5 text-[11px] text-slate-500">
+                        <span>No payment is required now. Your license reservation is saved under your email &amp; Security Z-PIN.</span>
+                      </div>
+                    )}
 
                     {paymentError && (
                       <div
@@ -994,30 +1122,115 @@ export const Modals: React.FC<ModalsProps> = ({
                           <span>Back to Pricing</span>
                         </button>
 
-                        <button
-                          id="btn-pay-with-razorpay"
-                          type="button"
-                          disabled={isInitiatingPayment}
-                          onClick={handleLaunchRazorpayCheckout}
-                          className="primary-btn text-white font-semibold py-2.5 px-5 rounded-[8px] text-xs inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm whitespace-nowrap shrink-0 disabled:opacity-75 disabled:cursor-not-allowed"
-                        >
-                          {isInitiatingPayment ? (
-                            <>
-                              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                              <span>Opening Razorpay...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>
-                                {couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
-                                  ? 'Activate Free First Period'
-                                  : `Pay ${selectedPlan.formattedPrice} with Razorpay`}
-                              </span>
-                            </>
-                          )}
-                        </button>
+                        {canPayNow ? (
+                          <button
+                            id="btn-pay-with-razorpay"
+                            type="button"
+                            disabled={isInitiatingPayment}
+                            onClick={handleLaunchRazorpayCheckout}
+                            className="primary-btn text-white font-semibold py-2.5 px-5 rounded-[8px] text-xs inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm whitespace-nowrap shrink-0 disabled:opacity-75 disabled:cursor-not-allowed"
+                          >
+                            {isInitiatingPayment ? (
+                              <>
+                                <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                                <span>Opening Razorpay...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  {couponBenefit?.isEligible && couponBenefit.dueNowAmount === 0
+                                    ? 'Activate Free First Period'
+                                    : `Pay ${selectedPlan.formattedPrice} with Razorpay`}
+                                </span>
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            id="btn-remind-me-launch-day"
+                            type="button"
+                            onClick={handleRemindMeOnLaunchDay}
+                            className="primary-btn text-white font-semibold py-2.5 px-5 rounded-[8px] text-xs inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                          >
+                            <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Remind me on launch day</span>
+                          </button>
+                        )}
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Pre-Launch Reminder Succeeded Screen */}
+                {checkoutStep === 'reminder-saved' && (
+                  <div id="launch-reminder-success-screen" className="space-y-4 animate-fadeIn">
+                    <div className="flex items-center gap-3 p-4 bg-emerald-50 border border-emerald-200 rounded-[8px]">
+                      <div className="w-8 h-8 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center shrink-0">
+                        <Check className="w-4 h-4 stroke-[3]" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold text-emerald-950">
+                          Succeeded — Launch Reminder Saved
+                        </h4>
+                        <p className="text-[11px] text-emerald-800">
+                          Your {selectedPlan.name} license reservation is secured for launch day.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-[8px] px-4 divide-y divide-slate-200/80 text-xs">
+                      <div className="py-2.5 flex items-center justify-between gap-4">
+                        <span className="text-slate-500">Reserved Plan</span>
+                        <span className="font-semibold text-slate-900">{selectedPlan.name}</span>
+                      </div>
+                      <div className="py-2.5 flex items-center justify-between gap-4">
+                        <span className="text-slate-500">Account Email</span>
+                        <span className="font-medium text-slate-900 break-all">
+                          {savedPurchase?.email || accountEmail}
+                        </span>
+                      </div>
+                      <div className="py-2.5 flex items-center justify-between gap-4">
+                        <span className="text-slate-500">Business Name</span>
+                        <span className="font-medium text-slate-900">
+                          {savedPurchase?.businessName || accountBusiness}
+                        </span>
+                      </div>
+                      {savedPurchase?.purchaseId && (
+                        <div className="py-2.5 flex items-center justify-between gap-4">
+                          <span className="text-slate-500">Reservation ID</span>
+                          <span className="font-mono text-[11px] text-slate-600 truncate max-w-[220px]">
+                            {savedPurchase.purchaseId}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-[8px] p-3 leading-relaxed">
+                      Payments and license key activation will open on <b>31 December 2026 at 00:00 IST</b>. You can log in anytime under Account Login with your email and Security Z-PIN to view your reservation.
+                    </p>
+
+                    <div className="flex gap-2 pt-2">
+                      <button
+                        id="btn-reminder-view-countdown"
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onViewCountdown?.();
+                        }}
+                        className="primary-btn flex-1 text-white py-2.5 px-4 rounded-[8px] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>View Launch Countdown</span>
+                      </button>
+                      <button
+                        id="btn-reminder-done"
+                        type="button"
+                        onClick={onClose}
+                        className="bg-slate-100 hover:bg-slate-200 text-slate-700 py-2.5 px-5 rounded-[8px] text-xs font-semibold cursor-pointer"
+                      >
+                        Done
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1134,35 +1347,58 @@ export const Modals: React.FC<ModalsProps> = ({
 
                     {/* License Activation Key Box (Disclosed only in this secure delivery flow) */}
                     {issuedLicense.activationKey ? (
-                      <div className="bg-indigo-50/60 border border-[#C7C5FC] rounded-[8px] p-3.5 text-left">
-                        <span className="text-[10px] font-bold text-[#4338ca] uppercase tracking-wider block mb-1.5">
-                          License Activation Key (Save Securely)
-                        </span>
-                        <div className="flex items-center justify-between gap-2 bg-white border border-[#E2E8F0] rounded-[6px] px-3 py-2.5">
+                      <div className="bg-indigo-50/60 border border-[#C7C5FC] rounded-[8px] p-3.5 text-left space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold text-[#4338ca] uppercase tracking-wider">
+                            License Activation Key (One-Time Display)
+                          </span>
+                        </div>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white border border-[#E2E8F0] rounded-[6px] px-3 py-2.5">
                           <span
                             id="issued-license-key"
                             className="font-mono text-xs sm:text-sm font-bold text-[#4338ca] tracking-wide select-all break-all"
                           >
                             {issuedLicense.activationKey}
                           </span>
-                          <button
-                            id="btn-copy-issued-license-key"
-                            type="button"
-                            onClick={() => handleCopyLicense(issuedLicense.activationKey!)}
-                            className="shrink-0 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                          >
-                            {copiedKey ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                            <span>{copiedKey ? 'Copied' : 'Copy'}</span>
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              id="btn-copy-issued-license-key"
+                              type="button"
+                              onClick={() => handleCopyLicense(issuedLicense.activationKey!)}
+                              className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedKey ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>{copiedKey ? 'Copied' : 'Copy'}</span>
+                            </button>
+                            <button
+                              id="btn-download-issued-license-txt"
+                              type="button"
+                              onClick={() => handleDownloadLicenseTxt(issuedLicense)}
+                              className="px-2.5 py-1.5 bg-[#4338ca] hover:bg-[#3730a3] text-white rounded text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {downloadedTxt ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-300" />
+                              ) : (
+                                <FileText className="w-3.5 h-3.5" />
+                              )}
+                              <span>{downloadedTxt ? 'Downloaded' : 'Download .txt'}</span>
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-[6px] px-2.5 py-2 text-[11px] text-amber-900 leading-relaxed">
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span>
+                            <b>Save or download this key now:</b> For security, this full license key will <b>not</b> be shown again after you close this screen.
+                          </span>
                         </div>
                       </div>
                     ) : (
                       <div className="bg-amber-50 border border-amber-200 rounded-[8px] p-3 text-xs text-amber-900">
-                        Your license ({issuedLicense.licenseKeyHint || 'Issued'}) has been saved to your account.
+                        Your license ({issuedLicense.licenseKeyHint || 'Issued'}) has been saved to your account. For security, the full activation key was only shown once at issuance.
                       </div>
                     )}
 

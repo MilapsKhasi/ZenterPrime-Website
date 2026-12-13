@@ -141,6 +141,39 @@ export const RenewLicense: React.FC<RenewLicenseProps> = ({
 
   const renewSeo = getPageSeoByPath('/renew', isReleased, latestRelease);
 
+  if (!isReleased) {
+    return (
+      <div className="py-16 sm:py-24 px-4 sm:px-6 lg:px-8 max-w-2xl mx-auto">
+        <SeoHead
+          pageName={renewSeo.pageName}
+          description={renewSeo.description}
+          structuredData={renewSeo.structuredData}
+        />
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-8 sm:p-10 text-center space-y-4">
+          <div className="w-12 h-12 bg-indigo-50 text-[#4338ca] rounded-2xl flex items-center justify-center mx-auto">
+            <RefreshCw className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl sm:text-2xl font-normal text-slate-950 tracking-tight">
+            Renewals Open at Launch
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+            Support subscription renewals are not active before launch and will enable automatically on <b>31 December 2026 at 00:00:00 IST</b>.
+          </p>
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="primary-btn text-white px-6 py-2.5 rounded-[8px] text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Home</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="py-12 sm:py-20 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto">
       <SeoHead
